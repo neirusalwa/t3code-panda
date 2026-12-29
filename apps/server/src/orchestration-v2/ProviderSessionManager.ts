@@ -2992,7 +2992,10 @@ export const layerWithOptions = (
                   Ref.modify(sessions, (current) => {
                     const latest = current.get(key);
                     if (latest?.runtime !== entry.runtime || !unloadsLoadedThread) {
-                      return [false, current] as const;
+                      return [
+                        { detached: false, detachedCredential: undefined as string | undefined },
+                        current,
+                      ] as const;
                     }
                     // Session updates go to every attached thread, so a shared process that kept
                     // its finished threads attached wrote each update once per thread ever run.
@@ -3005,17 +3008,56 @@ export const layerWithOptions = (
                     const attachedThreadIds = new Set(latest.attachedThreadIds);
                     if (detach) attachedThreadIds.delete(input.threadId);
                     if (detach) latest.internetAddressByThread.delete(input.threadId);
-                    return [
-                      detach,
-                      new Map(current).set(key, {
-                        ...latest,
-                        attachedThreadIds,
-                        ...(detach ? { lastDetachedThreadId: input.threadId } : {}),
-                      }),
-                    ] as const;
-                  }),
+                    // Only terminal archived delegated children are provably unreachable; keep
+                    // ordinary idle threads' MCP session state (e.g. HTML render refs) intact.
+                    const detachedCredential =
+                      detach && archive
+                        ? latest.mcpCredentialIdByThread.get(input.threadId)
+                        : undefined;
+                    const mcpCredentialIdByThread =
+                      detachedCredential !== undefined
+                        ? (() => {
+                            const pruned = new Map(latest.mcpCredentialIdByThread);
+                            pruned.delete(input.threadId);
+                            return pruned;
+                          })()
+                        : latest.mcpCredentialIdByThread;
+                    const updated = new Map(current).set(key, {
+                      ...latest,
+                      attachedThreadIds,
+                      mcpCredentialIdByThread,
+                      ...(detach ? { lastDetachedThreadId: input.threadId } : {}),
+                    });
+                    return [{ detached: detach, detachedCredential }, updated] as const;
+                  }).pipe(
+                    Effect.tap(({ detachedCredential }) =>
+                      detachedCredential === undefined
+                        ? Effect.void
+                        : // Serialize ownership check + revocation with prepareMcpSession so a
+                          // concurrent opener on another session cannot race or be clobbered.
+                          mcpPrepareLock.withLock(
+                            input.threadId,
+                            Effect.gen(function* () {
+                              const currentSessions = yield* Ref.get(sessions);
+                              const heldElsewhere =
+                                isMcpCredentialReserved(input.threadId, detachedCredential) ||
+                                Array.from(currentSessions.entries()).some(
+                                  ([otherKey, other]) =>
+                                    otherKey !== key &&
+                                    (other.attachedThreadIds.has(input.threadId) ||
+                                      other.mcpCredentialIdByThread.get(input.threadId) ===
+                                        detachedCredential),
+                                );
+                              if (!heldElsewhere) {
+                                yield* clearMcpSession(input.threadId, detachedCredential);
+                              }
+                            }),
+                          ),
+                    ),
+                    Effect.uninterruptible,
+                  ),
                 ),
-                Effect.flatMap((detached) =>
+                Effect.flatMap(({ detached }) =>
                   detached
                     ? writeIdleDetachEvent({
                         runtime: entry.runtime,
