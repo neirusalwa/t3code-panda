@@ -3978,3 +3978,128 @@ it.effect("ProviderSessionManagerV2 sends the feedback mode with every turn it s
     );
   }),
 );
+
+it.effect(
+  "ProviderSessionManagerV2 revokes and clears MCP session credentials when an archived delegated child idle-unloads from a live shared session, preserving active parent and reconnect",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const unloads = yield* Queue.unbounded<string>();
+      const releaseParentTurn = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const mcpRegistry = yield* McpSessionRegistry.McpSessionRegistry;
+        const now = yield* DateTime.now;
+
+        const parentThreadId = ThreadId.make("thread-shared-idle-mcp-parent");
+        const childThreadId = ThreadId.make("thread-shared-idle-mcp-child");
+        const childRunId = idAllocator.derive.run({ threadId: childThreadId, ordinal: 1 });
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const childCreated = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId: childThreadId,
+          now,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now }),
+            {
+              ...childCreated,
+              payload: {
+                ...childCreated.payload,
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make("linked-environment"),
+                  threadId: parentThreadId,
+                  title: "Parent",
+                },
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
+              type: "run.created",
+              threadId: childThreadId,
+              runId: childRunId,
+              occurredAt: now,
+              payload: makeRun(childThreadId, childRunId, now, { status: "completed" }),
+            },
+          ],
+        });
+
+        const parentProviderThread = makeProviderThread({
+          idAllocator,
+          threadId: parentThreadId,
+          providerSessionId,
+          now,
+        });
+        yield* manager.open({
+          threadId: parentThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const parentTurnFiber = yield* manager
+          .holdForTurnStart(
+            { providerSessionId, providerThreadId: parentProviderThread.id, runOrdinal: 1 },
+            Deferred.await(releaseParentTurn),
+          )
+          .pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        const parentMcp = yield* mcpSessions.read(parentThreadId);
+        assert.isDefined(parentMcp);
+        const parentRawToken = parentMcp!.authorizationHeader.replace(/^Bearer\s+/, "");
+
+        const childProviderThread = makeProviderThread({
+          idAllocator,
+          threadId: childThreadId,
+          providerSessionId,
+          now,
+          nativeThreadId: "native-shared-idle-mcp-child",
+        });
+        const childRuntime = yield* manager.open({
+          threadId: childThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const childMcpBefore = yield* mcpSessions.read(childThreadId);
+        assert.isDefined(childMcpBefore);
+        const childRawTokenBefore = childMcpBefore!.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.isDefined(yield* mcpRegistry.resolve(childRawTokenBefore));
+
+        yield* childRuntime.resumeThread({ providerThread: childProviderThread });
+        yield* manager.holdForTurnStart(
+          { providerSessionId, providerThreadId: childProviderThread.id, runOrdinal: 1 },
+          Effect.void,
+        );
+
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* Queue.take(unloads), "archive:native-shared-idle-mcp-child");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        assert.isUndefined(yield* mcpSessions.read(childThreadId));
+        assert.isUndefined(yield* mcpRegistry.resolve(childRawTokenBefore));
+        assert.isDefined(yield* mcpSessions.read(parentThreadId));
+        assert.isDefined(yield* mcpRegistry.resolve(parentRawToken));
+
+        yield* manager.open({
+          threadId: childThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const childMcpAfter = yield* mcpSessions.read(childThreadId);
+        assert.isDefined(childMcpAfter);
+        assert.notEqual(childMcpAfter!.providerSessionId, childMcpBefore!.providerSessionId);
+        const childRawTokenAfter = childMcpAfter!.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.isDefined(yield* mcpRegistry.resolve(childRawTokenAfter));
+
+        yield* Deferred.succeed(releaseParentTurn, undefined);
+        yield* Fiber.join(parentTurnFiber);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000, unloads })), Effect.scoped);
+    }),
+);
