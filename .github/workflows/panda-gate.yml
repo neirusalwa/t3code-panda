@@ -1,0 +1,321 @@
+name: Panda gate
+
+on:
+  push:
+    branches:
+      - gate/staging
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit SHA to gate
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: panda-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.sha }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  static-linux:
+    name: Static Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+
+      - name: Assert expected SHA
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$EXPECTED_SHA" | tr '[:upper:]' '[:lower:]')
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$expected"
+
+      - name: Install Linux build libraries
+        run: |
+          sudo apt-get update -o Acquire::Languages=none
+          sudo apt-get install -y libsecret-1-dev pkg-config
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Install Chromium for browser tests
+        run: |
+          node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+          node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Typecheck and lint
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/panda-gate-check.log"
+          vp run check 2>&1 | tee "$log"
+          test -s "$log"
+
+      - name: Unit and integration tests
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/panda-gate-test.log"
+          vp run --parallel --concurrency-limit 4 test 2>&1 | tee "$log"
+          python3 -B .github/scripts/stage-preview-bundle.test.py
+          node --test .github/scripts/*.test.mjs .github/scripts/*.test.cjs
+          python3 - "$log" <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+          passed = 0
+          for match in re.finditer(r"Tests\s+(?:\d+\s+failed\s+\|\s+)?(\d+)\s+passed", text):
+              passed += int(match.group(1))
+          if passed < 1:
+              raise SystemExit("zero-work guard: test runner reported 0 passed tests")
+          print(f"zero-work guard: {passed} tests passed")
+          PY
+          cargo test --locked --manifest-path native/resource-monitor/Cargo.toml
+          cargo test --locked --manifest-path native/kde-snap-shot/Cargo.toml
+          cargo test --locked --manifest-path native/hyprland-snap-shot/Cargo.toml
+
+  desktop-linux:
+    name: Desktop Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+
+      - name: Assert expected SHA
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$EXPECTED_SHA" | tr '[:upper:]' '[:lower:]')
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$expected"
+
+      - name: Install Linux packaging libraries
+        run: |
+          sudo apt-get update -o Acquire::Languages=none
+          sudo apt-get install -y build-essential libsecret-1-dev pkg-config imagemagick \
+            libgtk-3-0t64 libnss3 libasound2t64 libgbm1 xvfb
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Restore Electron download
+        id: electron_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Save Electron download
+        if: steps.electron_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: ${{ steps.electron_cache.outputs.cache-primary-key }}
+
+      - name: Package Linux desktop
+        run: |
+          set -euo pipefail
+          vp run dist:desktop:linux
+          appimage=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
+          test -n "$appimage"
+          test -s "$appimage"
+
+      - name: Launch check
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/panda-gate-desktop-linux.log"
+          appimage=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
+          chmod +x "$appimage"
+          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
+          xvfb-run -a node scripts/smoke-desktop-app.ts \
+            --executable "$RUNNER_TEMP/squashfs-root/t3code" \
+            --artifacts-dir "$RUNNER_TEMP/desktop-launch-check" 2>&1 | tee "$log"
+          grep -F "Desktop launch check passed" "$log"
+          checks=1
+          test "$checks" -ge 1
+
+  desktop-macos:
+    name: Desktop macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+
+      - name: Assert expected SHA
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$EXPECTED_SHA" | tr '[:upper:]' '[:lower:]')
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$expected"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Restore Electron download
+        id: electron_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Save Electron download
+        if: steps.electron_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: ${{ steps.electron_cache.outputs.cache-primary-key }}
+
+      - name: Package macOS desktop
+        run: |
+          set -euo pipefail
+          vp run dist:desktop:dmg:arm64
+          dmg=$(ls "$GITHUB_WORKSPACE"/release/*.dmg)
+          test -n "$dmg"
+          test -s "$dmg"
+
+      - name: Launch check
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/panda-gate-desktop-macos.log"
+          mount="$RUNNER_TEMP/desktop-launch-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$(ls "$GITHUB_WORKSPACE"/release/*.dmg)"
+          trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
+          app=$(ls -d "$mount"/*.app)
+          executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+          node scripts/smoke-desktop-app.ts \
+            --executable "$app/Contents/MacOS/$executable" \
+            --artifacts-dir "$RUNNER_TEMP/desktop-launch-check" 2>&1 | tee "$log"
+          grep -F "Desktop launch check passed" "$log"
+          checks=1
+          test "$checks" -ge 1
+
+  desktop-windows:
+    name: Desktop Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+
+      - name: Assert expected SHA
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$EXPECTED_SHA" | tr '[:upper:]' '[:lower:]')
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$expected"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Restore Electron download
+        id: electron_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter "@t3tools/desktop" ensure:electron
+
+      - name: Save Electron download
+        if: steps.electron_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: ${{ steps.electron_cache.outputs.cache-primary-key }}
+
+      - name: Package Windows desktop
+        run: |
+          set -euo pipefail
+          vp run dist:desktop:win:x64 -- --keep-stage
+          exe=$(ls "$GITHUB_WORKSPACE"/release/*.exe)
+          test -n "$exe"
+          test -s "$exe"
+
+      - name: Verify packaged Windows artifact
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/panda-gate-desktop-windows.log"
+          unpacked=$(ls -d "${TMPDIR:-/tmp}"/t3code-desktop-win-stage-*/app/dist/win-unpacked "${RUNNER_TEMP}"/t3code-desktop-win-stage-*/app/dist/win-unpacked 2>/dev/null | head -n 1)
+          test -d "$unpacked"
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          node scripts/verify-windows-desktop-artifact.ts \
+            --app-dir "$(cygpath -w "$unpacked")" \
+            --arch x64 --build-version "$version" --verbose 2>&1 | tee "$log"
+          grep -F "passed." "$log"
+          checks=1
+          test "$checks" -ge 1
+
+  gate-summary:
+    name: Gate summary
+    if: always()
+    needs: [static-linux, desktop-linux, desktop-macos, desktop-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
