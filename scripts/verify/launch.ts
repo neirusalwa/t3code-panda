@@ -5,7 +5,12 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { chromium } from "playwright-core";
-import { STEP_TIMEOUT_MS, type LaunchOptions, type VerifySession } from "./types.ts";
+import {
+  SEEDED_WORKSPACE_ROOT,
+  STEP_TIMEOUT_MS,
+  type LaunchOptions,
+  type VerifySession,
+} from "./types.ts";
 
 const hasXvfbRun = () =>
   NodeChildProcess.spawnSync("which", ["xvfb-run"], { encoding: "utf8" }).status === 0;
@@ -13,6 +18,15 @@ const hasXvfbRun = () =>
 const require = NodeModule.createRequire(import.meta.url);
 const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
 const FIXTURE_DB = NodePath.join(repoRoot, "scripts/fixtures/desktop-launch/statev2.sqlite");
+
+/** Fixture projects point at a fixed path; create it so terminal/cwd checks match a real install. */
+const ensureSeededWorkspace = () => {
+  NodeFS.mkdirSync(SEEDED_WORKSPACE_ROOT, { recursive: true });
+  const marker = NodePath.join(SEEDED_WORKSPACE_ROOT, "README.md");
+  if (!NodeFS.existsSync(marker)) {
+    NodeFS.writeFileSync(marker, "T3 Code verify fixture workspace\n");
+  }
+};
 
 export const resolveElectronExecutable = (): string => {
   try {
@@ -105,6 +119,7 @@ export const launchSession = async (options: LaunchOptions): Promise<VerifySessi
   const t3Home = NodePath.join(tempRoot, "t3");
   NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
   NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
+  ensureSeededWorkspace();
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
