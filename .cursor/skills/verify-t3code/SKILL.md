@@ -9,7 +9,7 @@ Scripted user-path verification for T3 Code. Prefer this over inventing a one-of
 
 ## Launch
 
-Never drive `~/.t3/userdata`. The harness creates a disposable `T3CODE_HOME` and seeds `scripts/fixtures/desktop-launch/statev2.sqlite`.
+Never drive `~/.t3/userdata`. The harness creates a disposable `T3CODE_HOME`, seeds `scripts/fixtures/desktop-launch/statev2.sqlite`, and ensures the fixture project cwd `/tmp/t3-launch-check-workspace` exists (terminal open and workspace checks need a real directory).
 
 ```sh
 # From repo root, after deps are installed (vp i).
@@ -41,15 +41,15 @@ Checks: Node can resolve the Electron binary, `apps/desktop/dist-electron` exist
 
 Feature recipes live in `.cursor/skills/verify-t3code/features/` and are executed by `scripts/verify/features.ts`. Prefer stable handles:
 
-| Handle | Meaning |
-|--------|---------|
-| `li[data-thread-item]` | Sidebar thread row |
-| `[data-testid="composer-editor"]` | Composer textbox |
-| `[data-testid="command-palette"]` | Command palette |
-| `[data-chat-provider-model-picker]` | Model picker trigger |
-| `role=button` name `Settings` | Settings entry |
-| `role=button` name `/Toggle terminal drawer/` | Terminal drawer |
-| `[data-sidebar="rail"]` | Sidebar resize rail |
+| Handle                                        | Meaning                                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `li[data-thread-item]`                        | Sidebar thread row                                                                   |
+| `[data-testid="composer-editor"]`             | Composer textbox                                                                     |
+| `[data-testid="command-palette"]`             | Command palette                                                                      |
+| `[data-chat-provider-model-picker]`           | Model picker trigger                                                                 |
+| `role=button` name `Settings`                 | Settings entry                                                                       |
+| `role=button` name `/Toggle terminal drawer/` | Terminal drawer (Ghostty: `aside[aria-label=Terminal]`, `textarea.t3-ghostty-input`) |
+| `[data-sidebar="rail"]`                       | Sidebar resize rail                                                                  |
 
 Keyboard: Control on Linux/Windows (Electron maps Mod accordingly). Examples: Control+K palette, Control+B sidebar, Control+J terminal, Control+D diff, Control+Shift+M model picker.
 
@@ -75,14 +75,14 @@ Stops a leftover verify Electron if the previous run recorded its PID under the 
 
 ## Helpers
 
-| Command | Purpose |
-|---------|---------|
-| `… list` | Print feature IDs from the map |
-| `… doctor` | Readiness check |
-| `… run <id>` | One feature |
-| `… all` | Every mapped feature in one app session |
+| Command                 | Purpose                                     |
+| ----------------------- | ------------------------------------------- |
+| `… list`                | Print feature IDs from the map              |
+| `… doctor`              | Readiness check                             |
+| `… run <id>`            | One feature                                 |
+| `… all`                 | Every mapped feature in one app session     |
 | `… property --seed <n>` | Seeded random action sequences + invariants |
-| `… cleanup` | Kill a stranded verify PID |
+| `… cleanup`             | Kill a stranded verify PID                  |
 
 Optional flags: `--artifacts-dir <path>`, `--executable <electron>`, `--app <apps/desktop>`, `--no-video`.
 

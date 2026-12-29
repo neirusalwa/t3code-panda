@@ -59,4 +59,6 @@ export type LaunchOptions = {
 
 export const SEEDED_THREAD_TITLE = "Release launch check";
 export const SEEDED_THREAD_MESSAGE = "The release opens and shows this thread.";
+/** Matches `projection_projects.workspace_root` in `scripts/fixtures/desktop-launch/statev2.sqlite`. */
+export const SEEDED_WORKSPACE_ROOT = "/tmp/t3-launch-check-workspace";
 export const STEP_TIMEOUT_MS = 60_000;

@@ -232,26 +232,35 @@ const runners: Record<FeatureId, Runner> = {
   "terminal-drawer": async (session) => {
     await ensureThreadOpen(session);
     await dismissOverlays(session);
+    const consoleBefore = session.consoleEntries.length;
     const toggle = session.page.getByRole("button", { name: /Toggle terminal drawer/i });
     if ((await toggle.count()) > 0) await toggle.first().click();
     else await session.page.keyboard.press("Control+J");
     await sleep(600);
+    // Ghostty drawer (not xterm). aria-pressed alone is optimistic and can pass when open fails
+    // (missing fixture workspace cwd).
     const terminal = session.page.locator(
-      ".xterm, .xterm-helper-textarea, input[aria-label='Find in terminal']",
+      [
+        'aside[aria-label="Terminal"]',
+        "textarea.t3-ghostty-input",
+        'textarea[aria-label="Terminal input"]',
+        'button[aria-label="Hide Terminal (Ctrl+J)"]',
+        ".xterm, .xterm-helper-textarea",
+        "input[aria-label='Find in terminal']",
+      ].join(", "),
     );
     const open = await terminal
       .first()
       .waitFor({ timeout: 10_000 })
       .then(() => true)
       .catch(() => false);
-    if (!open) {
-      // Drawer chrome without xterm yet still counts if the toggle aria-pressed flipped.
-      const pressed = await toggle
-        .first()
-        .getAttribute("aria-pressed")
-        .catch(() => null);
-      if (pressed !== "true") throw new Error("Terminal drawer did not open.");
+    const openFailed = session.consoleEntries
+      .slice(consoleBefore)
+      .some((entry) => /terminal open failed/i.test(entry.text));
+    if (openFailed) {
+      throw new Error("Terminal open command failed (see console.ndjson).");
     }
+    if (!open) throw new Error("Terminal drawer did not show terminal chrome.");
     if ((await toggle.count()) > 0) await toggle.first().click();
     else await session.page.keyboard.press("Control+J");
     await sleep(300);
