@@ -2989,47 +2989,53 @@ export const layerWithOptions = (
                     : Effect.fail(cause),
                 ),
                 Effect.andThen(() =>
-                  Ref.modify(sessions, (current) => {
-                    const latest = current.get(key);
-                    if (latest?.runtime !== entry.runtime || !unloadsLoadedThread) {
-                      return [
-                        { detached: false, detachedCredential: undefined as string | undefined },
-                        current,
-                      ] as const;
-                    }
-                    // Session updates go to every attached thread, so a shared process that kept
-                    // its finished threads attached wrote each update once per thread ever run.
-                    const detach =
-                      latest.supportsMultipleProviderThreads &&
-                      !latest.loadedProviderThreadKeyByThread.has(input.threadId) &&
-                      ![...latest.idleThreadUnloads.values()].some(
-                        (other) => other.threadId === input.threadId,
-                      );
-                    const attachedThreadIds = new Set(latest.attachedThreadIds);
-                    if (detach) attachedThreadIds.delete(input.threadId);
-                    if (detach) latest.internetAddressByThread.delete(input.threadId);
-                    // Only terminal archived delegated children are provably unreachable; keep
-                    // ordinary idle threads' MCP session state (e.g. HTML render refs) intact.
-                    const detachedCredential =
-                      detach && archive
-                        ? latest.mcpCredentialIdByThread.get(input.threadId)
-                        : undefined;
-                    const mcpCredentialIdByThread =
-                      detachedCredential !== undefined
-                        ? (() => {
-                            const pruned = new Map(latest.mcpCredentialIdByThread);
-                            pruned.delete(input.threadId);
-                            return pruned;
-                          })()
-                        : latest.mcpCredentialIdByThread;
-                    const updated = new Map(current).set(key, {
-                      ...latest,
-                      attachedThreadIds,
-                      mcpCredentialIdByThread,
-                      ...(detach ? { lastDetachedThreadId: input.threadId } : {}),
-                    });
-                    return [{ detached: detach, detachedCredential }, updated] as const;
-                  }).pipe(
+                  Ref.modify(
+                    sessions,
+                    (
+                      current,
+                    ): readonly [
+                      {
+                        readonly detached: boolean;
+                        readonly detachedCredential: string | undefined;
+                      },
+                      Map<string, LiveSessionEntry>,
+                    ] => {
+                      const latest = current.get(key);
+                      if (latest?.runtime !== entry.runtime || !unloadsLoadedThread) {
+                        return [{ detached: false, detachedCredential: undefined }, current];
+                      }
+                      // Session updates go to every attached thread, so a shared process that kept
+                      // its finished threads attached wrote each update once per thread ever run.
+                      const detach =
+                        latest.supportsMultipleProviderThreads &&
+                        !latest.loadedProviderThreadKeyByThread.has(input.threadId) &&
+                        ![...latest.idleThreadUnloads.values()].some(
+                          (other) => other.threadId === input.threadId,
+                        );
+                      const attachedThreadIds = new Set(latest.attachedThreadIds);
+                      if (detach) attachedThreadIds.delete(input.threadId);
+                      if (detach) latest.internetAddressByThread.delete(input.threadId);
+                      // Only terminal archived delegated children are provably unreachable; keep
+                      // ordinary idle threads' MCP session state (e.g. HTML render refs) intact.
+                      const detachedCredential =
+                        detach && archive
+                          ? latest.mcpCredentialIdByThread.get(input.threadId)
+                          : undefined;
+                      let mcpCredentialIdByThread = latest.mcpCredentialIdByThread;
+                      if (detachedCredential !== undefined) {
+                        const pruned = new Map(latest.mcpCredentialIdByThread);
+                        pruned.delete(input.threadId);
+                        mcpCredentialIdByThread = pruned;
+                      }
+                      const updated = new Map(current).set(key, {
+                        ...latest,
+                        attachedThreadIds,
+                        mcpCredentialIdByThread,
+                        ...(detach ? { lastDetachedThreadId: input.threadId } : {}),
+                      });
+                      return [{ detached: detach, detachedCredential }, updated];
+                    },
+                  ).pipe(
                     Effect.tap(({ detachedCredential }) =>
                       detachedCredential === undefined
                         ? Effect.void

@@ -4000,11 +4000,6 @@ it.effect(
         const providerSessionId = idAllocator.derive.providerSession({
           providerInstanceId: modelSelection.instanceId,
         });
-        const parentCreated = yield* makeThreadCreatedEvent({
-          idAllocator,
-          threadId: parentThreadId,
-          now,
-        });
         const childCreated = yield* makeThreadCreatedEvent({
           idAllocator,
           threadId: childThreadId,
@@ -4012,7 +4007,7 @@ it.effect(
         });
         yield* eventSink.write({
           events: [
-            parentCreated,
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now }),
             {
               ...childCreated,
               payload: {
@@ -4035,13 +4030,11 @@ it.effect(
           ],
         });
 
-        // Open active parent thread and hold a busy turn so the shared session stays live
         const parentProviderThread = makeProviderThread({
           idAllocator,
           threadId: parentThreadId,
           providerSessionId,
           now,
-          nativeThreadId: "native-shared-idle-mcp-parent",
         });
         yield* manager.open({
           threadId: parentThreadId,
@@ -4060,7 +4053,6 @@ it.effect(
         assert.isDefined(parentMcp);
         const parentRawToken = parentMcp!.authorizationHeader.replace(/^Bearer\s+/, "");
 
-        // Open delegated child on the same shared session, complete its turn, then let it idle-unload & archive
         const childProviderThread = makeProviderThread({
           idAllocator,
           threadId: childThreadId,
@@ -4085,20 +4077,15 @@ it.effect(
           Effect.void,
         );
 
-        // Advance clock past idle thread unload timeout: child archives & detaches while shared session stays live
         yield* TestClock.adjust("1 second");
         assert.equal(yield* Queue.take(unloads), "archive:native-shared-idle-mcp-child");
         assert.isTrue(yield* manager.isLive(providerSessionId));
 
-        // Archived child's MCP session & registry credential must be cleaned up
         assert.isUndefined(yield* mcpSessions.read(childThreadId));
         assert.isUndefined(yield* mcpRegistry.resolve(childRawTokenBefore));
-
-        // Active parent sibling on the same shared session must retain its live MCP credential
         assert.isDefined(yield* mcpSessions.read(parentThreadId));
         assert.isDefined(yield* mcpRegistry.resolve(parentRawToken));
 
-        // Re-opening the thread cleanly issues a fresh valid MCP credential
         yield* manager.open({
           threadId: childThreadId,
           providerSessionId,
