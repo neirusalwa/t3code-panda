@@ -4329,4 +4329,95 @@ describe("UsageService", () => {
       );
     }),
   );
+
+  it.effect(
+    "prefers OMP instance PI_PROFILE over host OMP_PROFILE during usage discovery and scanning",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home, settings } = yield* setup;
+        const corpDir = NodePath.join(home, ".omp", "profiles", "corp", "agent", "sessions");
+        const personalDir = NodePath.join(
+          home,
+          ".omp",
+          "profiles",
+          "personal",
+          "agent",
+          "sessions",
+        );
+        const writeOmpSession = async (dir: string, id: string, cost: number) => {
+          await NodeFSP.mkdir(dir, { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(dir, `2026-08-01T09-00-00-000Z_${id}.jsonl`),
+            [
+              { type: "session", id },
+              {
+                type: "message",
+                id: `entry-${id}`,
+                timestamp: "2026-08-01T10:00:00Z",
+                message: {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "gpt-test",
+                  usage: { input: 100, output: 20, cost: { total: cost } },
+                },
+              },
+            ]
+              .map((entry) => `${encodeUnknownJsonString(entry)}\n`)
+              .join(""),
+          );
+        };
+        yield* Effect.promise(async () => {
+          await writeOmpSession(corpDir, "corp-1", 2);
+          await writeOmpSession(personalDir, "personal-1", 99);
+        });
+
+        const ompId = ProviderInstanceId.make("omp");
+        const ompBase = {
+          driver: ProviderDriverKind.make("omp"),
+          enabled: true,
+          environment: [{ name: "PI_PROFILE", value: "corp", sensitive: false }],
+        };
+
+        yield* Effect.gen(function* () {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          // layerService grants every initial instance, so test unasked first by withdrawing it.
+          yield* settingsService.updateSettings({
+            providerInstances: {
+              [ompId]: ompBase,
+            },
+          });
+          const service = yield* UsageService.make;
+          const unaskedSummary = yield* service.readSummary(WINDOW);
+          const ompRequest = unaskedSummary.accessRequests?.find(
+            (request) => request.instanceId === ompId,
+          );
+          assert.isDefined(ompRequest);
+          assert.deepStrictEqual(ompRequest?.paths, [corpDir]);
+          assert.isEmpty(unaskedSummary.buckets.filter((bucket) => bucket.provider === "omp"));
+
+          yield* settingsService.updateSettings({
+            providerInstances: {
+              [ompId]: { ...ompBase, usageAccess: "allowed" },
+            },
+          });
+          const allowedSummary = yield* service.readSummary(WINDOW);
+          const ompBuckets = allowedSummary.buckets.filter((bucket) => bucket.provider === "omp");
+          assert.deepStrictEqual(
+            ompBuckets.map(({ costUsd }) => costUsd),
+            [2],
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-omp-profile-precedence",
+              home,
+              settings,
+              environment: { OMP_PROFILE: "personal" },
+            }),
+          ),
+        );
+      }),
+  );
 });

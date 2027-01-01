@@ -71,7 +71,7 @@ import {
   type RateTable,
   sameRateTable,
 } from "./usagePricing.ts";
-import { ompLaunchSessionDir } from "@t3tools/provider-omp/server/usage";
+import { ompLaunchSessionDir, ompUsageEnvironment } from "@t3tools/provider-omp/server/usage";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   DESKTOP_HOST_SCOPE_ENV,
@@ -828,10 +828,10 @@ export const make = Effect.gen(function* () {
         const instanceConfig: ProviderUsageInstance<Config> = {
           instanceId: ProviderInstanceId.make(id),
           config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
-          environment: yield* mergeProviderInstanceEnvironment(
-            instance.environment,
-            hostEnvironment,
-          ),
+          environment:
+            driver.driverKind === "omp"
+              ? yield* ompUsageEnvironment(instance.environment, hostEnvironment)
+              : yield* mergeProviderInstanceEnvironment(instance.environment, hostEnvironment),
           configured: Object.hasOwn(settings.providerInstances, id),
         };
         return instanceConfig;

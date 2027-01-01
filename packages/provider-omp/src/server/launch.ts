@@ -43,20 +43,28 @@ export function stripAmbientOmpCredentials(hostEnvironment: NodeJS.ProcessEnv): 
   );
 }
 
+export function stripConflictingOmpProfileEnv(
+  environment: ProviderInstanceEnvironment | undefined,
+  hostEnvironment: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const configuresProfile = (environment ?? []).some((variable) =>
+    OMP_PROFILE_ENV.test(variable.name),
+  );
+  if (!configuresProfile) return hostEnvironment;
+  return Object.fromEntries(
+    Object.entries(hostEnvironment).filter(([name]) => !OMP_PROFILE_ENV.test(name)),
+  );
+}
+
 export const ompInstanceEnvironment = Effect.fn("Omp.instanceEnvironment")(function* (
   environment: ProviderInstanceEnvironment | undefined,
   hostEnvironment?: NodeJS.ProcessEnv,
 ) {
   // Ambient API/OAuth keys inherited from the host would override OMP's saved logins.
-  let baseEnv = stripAmbientOmpCredentials(hostEnvironment ?? (yield* HostProcess.Environment));
-  const configuresProfile = (environment ?? []).some((variable) =>
-    OMP_PROFILE_ENV.test(variable.name),
+  const baseEnv = stripConflictingOmpProfileEnv(
+    environment,
+    stripAmbientOmpCredentials(hostEnvironment ?? (yield* HostProcess.Environment)),
   );
-  if (configuresProfile) {
-    baseEnv = Object.fromEntries(
-      Object.entries(baseEnv).filter(([name]) => !OMP_PROFILE_ENV.test(name)),
-    );
-  }
   return yield* mergeProviderInstanceEnvironment(environment, baseEnv);
 });
 

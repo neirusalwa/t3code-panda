@@ -4,7 +4,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import type { ProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
   parseTimestampMs,
@@ -17,7 +19,22 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import type { OmpSettings } from "../settings.ts";
-import { OMP_ARGUMENTS_WITH_VALUES, resolveOmpLaunchArgs, resolveOmpProfile } from "./launch.ts";
+import {
+  OMP_ARGUMENTS_WITH_VALUES,
+  resolveOmpLaunchArgs,
+  resolveOmpProfile,
+  stripConflictingOmpProfileEnv,
+} from "./launch.ts";
+
+export const ompUsageEnvironment = Effect.fn("Omp.usageEnvironment")(function* (
+  environment: ProviderInstanceEnvironment | undefined,
+  hostEnvironment: NodeJS.ProcessEnv,
+) {
+  return yield* mergeProviderInstanceEnvironment(
+    environment,
+    stripConflictingOmpProfileEnv(environment, hostEnvironment),
+  );
+});
 
 export const OMP_FAUX_PROVIDER = "faux";
 const OMP_USAGE_PROVIDER: UsageProviderKind = "omp";
