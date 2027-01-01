@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -10,6 +11,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { OmpSettings } from "../settings.ts";
 import { makeFakeChildHandle } from "./fakeOmp.testkit.ts";
+import { buildOmpRpcLaunch, ompInstanceEnvironment, resolveOmpLaunchArgs } from "./launch.ts";
 import { buildInitialOmpProviderSnapshot, checkOmpProviderStatus } from "./status.ts";
 
 const decodeOmpSettings = Schema.decodeSync(OmpSettings);
@@ -186,6 +188,10 @@ describe("OMP provider status probe", () => {
 
         const snapshot = yield* checkOmpProviderStatus(
           decodeOmpSettings({ enabled: true, profile: "work" }),
+          undefined,
+          undefined,
+          undefined,
+          Effect.succeed(true),
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
         assert.isTrue(snapshot.installed);
@@ -215,4 +221,195 @@ describe("OMP provider status probe", () => {
         assert.equal(snapshot.usageLimits?.windows[0]?.usedPercent, 12);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("does not execute `omp usage --json` when usageAccess resolves to false", () =>
+    Effect.gen(function* () {
+      const seenCommands: Array<ReadonlyArray<string>> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = command._tag === "StandardCommand" ? command.args.map(String) : [];
+        seenCommands.push(args);
+
+        if (args.includes("--version")) {
+          return Effect.succeed(
+            makeFakeChildHandle({
+              pid: ChildProcessSpawner.ProcessId(20),
+              stdout: Stream.make(new TextEncoder().encode("omp/19.9.2\n")),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              isRunning: Effect.succeed(false),
+            }),
+          );
+        }
+
+        if (args.includes("usage")) {
+          return Effect.die("omp usage --json must not run without usageAccess");
+        }
+
+        return Effect.gen(function* () {
+          const stdoutQueue = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+          const emit = (record: Record<string, unknown>) =>
+            Queue.offer(stdoutQueue, new TextEncoder().encode(`${JSON.stringify(record)}\n`)).pipe(
+              Effect.asVoid,
+            );
+          yield* emit({
+            type: "ready",
+            protocolVersion: 1,
+            supportedProtocolVersions: [1, 2],
+          });
+          const stdinSink = Sink.forEach((bytes: Uint8Array) => {
+            const lines = new TextDecoder().decode(bytes).split("\n").filter(Boolean);
+            return Effect.forEach(
+              lines,
+              (line) => {
+                const msg = JSON.parse(line) as Record<string, unknown>;
+                const type = String(msg["type"]);
+                if (type === "get_state") {
+                  return emit({
+                    id: msg["id"],
+                    type: "response",
+                    command: type,
+                    success: true,
+                    data: {
+                      model: { provider: "stencil", id: "deepseek/deepseek-v4.1-flash" },
+                      isSettled: true,
+                    },
+                  });
+                }
+                if (type === "get_available_models") {
+                  return emit({
+                    id: msg["id"],
+                    type: "response",
+                    command: type,
+                    success: true,
+                    data: {
+                      models: [
+                        {
+                          provider: "stencil",
+                          id: "deepseek/deepseek-v4.1-flash",
+                          name: "DeepSeek V4.1 Flash",
+                        },
+                      ],
+                    },
+                  });
+                }
+                if (type === "get_available_commands") {
+                  return emit({
+                    id: msg["id"],
+                    type: "response",
+                    command: type,
+                    success: true,
+                    data: { commands: [] },
+                  });
+                }
+                return emit({ id: msg["id"], type: "response", command: type, success: true });
+              },
+              { discard: true },
+            );
+          });
+          return makeFakeChildHandle({
+            pid: ChildProcessSpawner.ProcessId(21),
+            stdin: stdinSink as never,
+            stdout: Stream.fromQueue(stdoutQueue),
+            kill: () => Queue.end(stdoutQueue).pipe(Effect.asVoid),
+            getInputFd: () => stdinSink as never,
+          });
+        });
+      });
+
+      const snapshot = yield* checkOmpProviderStatus(
+        decodeOmpSettings({ enabled: true }),
+        {},
+        undefined,
+        undefined,
+        Effect.succeed(false),
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+      assert.equal(snapshot.status, "ready");
+      assert.isFalse(seenCommands.some((args) => args.includes("usage")));
+      assert.isTrue(snapshot.usageLimits?.needsUsageAccess);
+      assert.deepEqual(snapshot.usageLimits?.windows, []);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "strips ambient API credentials from host env while preserving explicit instance credentials",
+    () =>
+      Effect.gen(function* () {
+        const hostEnv: NodeJS.ProcessEnv = {
+          PATH: "/usr/bin",
+          OPENAI_API_KEY: "ambient-openai",
+          ANTHROPIC_API_KEY: "ambient-anthropic",
+          ANTHROPIC_OAUTH_TOKEN: "ambient-oauth",
+          GEMINI_API_KEY: "ambient-gemini",
+          MISTRAL_API_KEY: "ambient-mistral",
+          STENCIL_API_KEY: "ambient-stencil",
+          PI_API_KEY: "ambient-pi",
+          OMP_API_KEY: "ambient-omp",
+          CUSTOM_KEEP: "kept",
+        };
+        const stripped = yield* ompInstanceEnvironment(undefined).pipe(
+          Effect.provideService(HostProcess.Environment, hostEnv),
+        );
+        assert.isUndefined(stripped.OPENAI_API_KEY);
+        assert.isUndefined(stripped.ANTHROPIC_API_KEY);
+        assert.isUndefined(stripped.ANTHROPIC_OAUTH_TOKEN);
+        assert.isUndefined(stripped.GEMINI_API_KEY);
+        assert.isUndefined(stripped.MISTRAL_API_KEY);
+        assert.isUndefined(stripped.STENCIL_API_KEY);
+        assert.isUndefined(stripped.PI_API_KEY);
+        assert.isUndefined(stripped.OMP_API_KEY);
+        assert.equal(stripped.CUSTOM_KEEP, "kept");
+
+        const explicit = yield* ompInstanceEnvironment([
+          { name: "OPENAI_API_KEY", value: "instance-openai", sensitive: true },
+        ]).pipe(Effect.provideService(HostProcess.Environment, hostEnv));
+        assert.equal(explicit.OPENAI_API_KEY, "instance-openai");
+        assert.isUndefined(explicit.ANTHROPIC_API_KEY);
+      }),
+  );
+
+  it("clears OMP_PROFILE and PI_PROFILE when profile is default and strips extension flags with --no-tools", () => {
+    const resolved = resolveOmpLaunchArgs(
+      "--extension ./ext-a.ts --extension=./ext-b.ts -e ./ext-c.ts --hook ./hook-a.ts --hook=./hook-b.ts --trusted-extension ./trust-a.ts --trusted-extension=./trust-b.ts --tools bash --offline",
+    );
+    assert.isTrue(resolved.ok);
+    if (!resolved.ok) return;
+
+    const noToolsLaunch = buildOmpRpcLaunch({
+      settings: decodeOmpSettings({ enabled: true, profile: "default" }),
+      launchArgs: resolved.args,
+      environment: { OMP_PROFILE: "work", PI_PROFILE: "legacy", PATH: "/usr/bin" },
+      ephemeral: true,
+      disableTools: true,
+    });
+    assert.include(noToolsLaunch.args, "--no-tools");
+    assert.include(noToolsLaunch.args, "--offline");
+    assert.notInclude(noToolsLaunch.args, "--extension");
+    assert.notInclude(noToolsLaunch.args, "-e");
+    assert.notInclude(noToolsLaunch.args, "--hook");
+    assert.notInclude(noToolsLaunch.args, "--trusted-extension");
+    assert.notInclude(noToolsLaunch.args, "--tools");
+    assert.notInclude(noToolsLaunch.args, "./ext-a.ts");
+    assert.notInclude(noToolsLaunch.args, "./ext-b.ts");
+    assert.notInclude(noToolsLaunch.args, "./ext-c.ts");
+    assert.notInclude(noToolsLaunch.args, "./hook-a.ts");
+    assert.notInclude(noToolsLaunch.args, "./hook-b.ts");
+    assert.notInclude(noToolsLaunch.args, "./trust-a.ts");
+    assert.notInclude(noToolsLaunch.args, "./trust-b.ts");
+    assert.isUndefined(noToolsLaunch.env.OMP_PROFILE);
+    assert.isUndefined(noToolsLaunch.env.PI_PROFILE);
+    assert.equal(noToolsLaunch.env.PATH, "/usr/bin");
+
+    const normalLaunch = buildOmpRpcLaunch({
+      settings: decodeOmpSettings({ enabled: true, profile: "staging" }),
+      launchArgs: resolved.args,
+      environment: { OMP_PROFILE: "work", PI_PROFILE: "legacy" },
+    });
+    assert.include(normalLaunch.args, "--extension");
+    assert.include(normalLaunch.args, "-e");
+    assert.include(normalLaunch.args, "--hook");
+    assert.include(normalLaunch.args, "--trusted-extension");
+    assert.include(normalLaunch.args, "--profile=staging");
+    assert.equal(normalLaunch.env.OMP_PROFILE, "staging");
+    assert.isUndefined(normalLaunch.env.PI_PROFILE);
+  });
 });

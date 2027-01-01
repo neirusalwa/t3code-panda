@@ -6,12 +6,14 @@ import {
   clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
+  withUsageAccess,
 } from "@t3tools/provider-core/server/usageLimits";
 import {
   providerProbeEnvironment,
   resolveProviderProbeTimeoutMs,
   spawnAndCollect,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -22,7 +24,12 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type { OmpSettings } from "../settings.ts";
-import { ompProfileArgs, resolveOmpProfile } from "./launch.ts";
+import {
+  ompProfileArgs,
+  ompProfileEnvironment,
+  resolveOmpProfile,
+  stripAmbientOmpCredentials,
+} from "./launch.ts";
 
 const OMP_USAGE_TIMEOUT_MS = 12_000;
 
@@ -64,6 +71,7 @@ const OmpUsageResetCreditsSchema = Schema.Struct({
 });
 
 const OmpUsageMetadataSchema = Schema.Struct({
+  accountId: Schema.optional(Schema.String),
   email: Schema.optional(Schema.String),
   workspaceId: Schema.optional(Schema.String),
   subscriptionPlan: Schema.optional(Schema.String),
@@ -173,6 +181,33 @@ function isoFromEpochMs(value: number | undefined): string | undefined {
   return DateTime.formatIso(DateTime.makeUnsafe(value));
 }
 
+function reportAccountIdentity(
+  metadata: typeof OmpUsageMetadataSchema.Type | undefined,
+): string | undefined {
+  const workspaceId = metadata?.workspaceId?.trim();
+  const accountId = metadata?.accountId?.trim();
+  const email = metadata?.email?.trim().toLowerCase();
+  const parts = [workspaceId, accountId, email].filter(
+    (part): part is string => part !== undefined && part.length > 0,
+  );
+  return parts.length > 0 ? parts.join("/") : undefined;
+}
+
+function scopedWindowId(input: {
+  readonly provider: string;
+  readonly accountIdentity: string | undefined;
+  readonly limitId: string;
+}): string {
+  const { provider, accountIdentity, limitId } = input;
+  const normalizedLimitId =
+    provider.length > 0 && limitId.startsWith(`${provider}:`)
+      ? limitId.slice(provider.length + 1)
+      : limitId;
+  return [provider, accountIdentity, normalizedLimitId]
+    .filter((part): part is string => part !== undefined && part.length > 0)
+    .join(":");
+}
+
 /**
  * Pure parser converting `omp usage --json` output into T3 `ServerProviderUsageLimits`
  * so Stencil and any other subscription provider authenticated in the profile render quota bars.
@@ -199,6 +234,7 @@ export function parseOmpUsageJson(
 
   for (const report of payload.reports) {
     const provider = report.provider.trim();
+    const accountIdentity = reportAccountIdentity(report.metadata);
     if (
       report.resetCredits?.availableCount !== undefined &&
       Number.isFinite(report.resetCredits.availableCount) &&
@@ -216,7 +252,10 @@ export function parseOmpUsageJson(
     }
 
     for (const limit of report.limits) {
-      const id = limit.id.trim();
+      const rawId = limit.id.trim();
+      if (rawId.length === 0) continue;
+      const limitProvider = limit.scope?.provider?.trim() || provider;
+      const id = scopedWindowId({ provider: limitProvider, accountIdentity, limitId: rawId });
       if (id.length === 0 || seenWindowIds.has(id)) continue;
       const usedPercent = resolveUsedPercent(limit.amount);
       if (usedPercent === undefined) continue;
@@ -225,7 +264,6 @@ export function parseOmpUsageJson(
       const windowId = limit.scope?.windowId ?? limit.window?.id;
       const durationMs = limit.window?.durationMs;
       const kind = resolveWindowKind(windowId, durationMs);
-      const limitProvider = limit.scope?.provider?.trim() || provider;
       const resetsAt = isoFromEpochMs(limit.window?.resetsAt);
       const windowDurationMins =
         durationMs !== undefined && Number.isFinite(durationMs) && durationMs > 0
@@ -283,7 +321,7 @@ export function parseOmpUsageJson(
  */
 export const probeOmpUsageLimits = Effect.fn("probeOmpUsageLimits")(function* (
   settings: Pick<OmpSettings, "binaryPath" | "profile">,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment?: NodeJS.ProcessEnv,
   cwd?: string,
 ): Effect.fn.Return<
   OmpParsedUsageLimits | { readonly usageLimits: ServerProviderUsageLimits } | undefined,
@@ -291,11 +329,16 @@ export const probeOmpUsageLimits = Effect.fn("probeOmpUsageLimits")(function* (
   ChildProcessSpawner.ChildProcessSpawner
 > {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
-  const probeEnv = providerProbeEnvironment(environment);
-  const profile = resolveOmpProfile(settings.profile, probeEnv);
+  const resolvedEnvironment =
+    environment ?? stripAmbientOmpCredentials(yield* HostProcess.Environment);
+  const probeEnv = ompProfileEnvironment(
+    settings.profile,
+    providerProbeEnvironment(resolvedEnvironment),
+  );
+  const profile = resolveOmpProfile(settings.profile, resolvedEnvironment);
   const command = settings.binaryPath || "omp";
   const args = [...ompProfileArgs(profile), "usage", "--json"];
-  const timeoutMs = resolveProviderProbeTimeoutMs("omp", OMP_USAGE_TIMEOUT_MS, environment);
+  const timeoutMs = resolveProviderProbeTimeoutMs("omp", OMP_USAGE_TIMEOUT_MS, resolvedEnvironment);
 
   const outputResult = yield* resolveSpawnCommand(command, args, { env: probeEnv }).pipe(
     Effect.flatMap((spawnCommand) =>
@@ -303,6 +346,7 @@ export const probeOmpUsageLimits = Effect.fn("probeOmpUsageLimits")(function* (
         command,
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           env: probeEnv,
+          extendEnv: false,
           shell: spawnCommand.shell,
           ...(cwd === undefined ? {} : { cwd }),
         }),
@@ -336,3 +380,21 @@ export const probeOmpUsageLimits = Effect.fn("probeOmpUsageLimits")(function* (
   const parsed = parseOmpUsageJson(output.stdout, checkedAt);
   return parsed;
 });
+
+export const probeOmpUsageLimitsWithAccess = (
+  usageAccess: Effect.Effect<boolean>,
+  settings: Pick<OmpSettings, "binaryPath" | "profile">,
+  environment?: NodeJS.ProcessEnv,
+  cwd?: string,
+): Effect.Effect<
+  OmpParsedUsageLimits | { readonly usageLimits: ServerProviderUsageLimits } | undefined,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner
+> =>
+  Effect.flatMap(usageAccess, (allowed) =>
+    allowed
+      ? probeOmpUsageLimits(settings, environment, cwd)
+      : withUsageAccess(Effect.succeed(false), Effect.never).pipe(
+          Effect.map((usageLimits) => ({ usageLimits })),
+        ),
+  );

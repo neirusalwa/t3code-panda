@@ -35,7 +35,6 @@ import {
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -47,7 +46,6 @@ import {
   exitSignalFromCause,
   trackAgentProcess,
 } from "@t3tools/shared/AgentScope";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
@@ -69,7 +67,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { OmpSettings } from "../settings.ts";
 import { OmpProviderCapabilities } from "./capabilities.ts";
 import { parseOmpCompactCommand } from "./commands.ts";
-import { buildOmpRpcLaunch, materializeOmpMcpPluginDir, resolveOmpLaunchArgs } from "./launch.ts";
+import {
+  buildOmpRpcLaunch,
+  materializeOmpMcpPluginDir,
+  ompInstanceEnvironment,
+  resolveOmpLaunchArgs,
+} from "./launch.ts";
 import { isOmpThinkingLevel } from "./modelCapabilities.ts";
 import {
   makeOmpRpcConnection,
@@ -182,11 +185,8 @@ interface ActiveOmpTurn {
 interface PendingOmpPrompt {
   readonly nativeRequestId: string;
   readonly method: "select" | "confirm" | "input" | "editor" | "ask";
-  readonly isApprovalSelect: boolean;
-  readonly options: ReadonlyArray<string>;
   readonly askQuestions: ReadonlyArray<{ readonly id: string; readonly multi: boolean }>;
   readonly questionId: string;
-  readonly approvalKey: string;
   runtimeRequest: OrchestrationV2RuntimeRequest;
   readonly node: OrchestrationV2ExecutionNode;
   readonly turnItem: OrchestrationV2TurnItem;
@@ -395,30 +395,6 @@ function ompApprovalRequestKind(title: string): "command" | "file-change" {
   return "command";
 }
 
-function pickApprovalSelectOption(
-  options: ReadonlyArray<string>,
-  decision: ProviderApprovalDecision | undefined,
-): OmpRpcRecord {
-  if (decision === "acceptForSession") {
-    const sessionOption = options.find((option) => /always|session|directory/i.test(option));
-    const allowOption =
-      sessionOption ?? options.find((option) => /^approve|allow|yes/i.test(option)) ?? options[0];
-    return allowOption === undefined ? { cancelled: true } : { value: allowOption };
-  }
-  if (decision === "accept") {
-    const allowOption =
-      options.find((option) => /^approve once$/i.test(option)) ??
-      options.find((option) => /^approve|allow|yes/i.test(option)) ??
-      options[0];
-    return allowOption === undefined ? { cancelled: true } : { value: allowOption };
-  }
-  if (decision === "decline") {
-    const denyOption = options.find((option) => /^deny|reject|decline|no$/i.test(option));
-    return denyOption === undefined ? { cancelled: true } : { value: denyOption };
-  }
-  return { cancelled: true };
-}
-
 function ompUiResponse(
   pending: PendingOmpPrompt,
   decision: ProviderApprovalDecision | undefined,
@@ -428,9 +404,6 @@ function ompUiResponse(
     if (decision === "accept" || decision === "acceptForSession") return { confirmed: true };
     if (decision === "decline") return { confirmed: false };
     return { cancelled: true };
-  }
-  if (pending.isApprovalSelect) {
-    return pickApprovalSelectOption(pending.options, decision);
   }
   if (pending.method === "ask") {
     if (answers === undefined) return { cancelled: true };
@@ -708,7 +681,6 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
         ProviderAdapter.ProviderAdapterError | Cause.Done
       >();
       const pendingPrompts = new Map<string, PendingOmpPrompt>();
-      const sessionApprovals = new Set<string>();
       const sessionEventPermit = yield* Semaphore.make(1);
       let threadState: OmpThreadState | null = null;
       let closed = false;
@@ -1550,23 +1522,7 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
 
         const title = recordString(event, "title") ?? method;
         const message = recordString(event, "message") ?? title;
-        const isApprovalSelect = method === "select" && recordBoolean(event, "approval") === true;
-        const isApproval = method === "confirm" || isApprovalSelect;
-        const approvalKey = `${title.length}:${title}${message}`;
-        const rawOptions = Array.isArray(event["options"])
-          ? event["options"].filter((option): option is string => typeof option === "string")
-          : [];
-
-        if (isApproval && sessionApprovals.has(approvalKey)) {
-          const response =
-            method === "confirm"
-              ? { confirmed: true }
-              : pickApprovalSelectOption(rawOptions, "acceptForSession");
-          yield* connection
-            .send({ type: "extension_ui_response", id: nativeRequestId, ...response })
-            .pipe(Effect.ignore);
-          return;
-        }
+        const isApproval = method === "confirm";
 
         const state = threadState;
         const turn = state?.activeTurn ?? null;
@@ -1656,11 +1612,8 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
         const pending: PendingOmpPrompt = {
           nativeRequestId,
           method,
-          isApprovalSelect,
-          options: rawOptions,
           askQuestions: askParsed?.meta ?? [],
           questionId: nativeRequestId,
-          approvalKey,
           runtimeRequest,
           node,
           turnItem,
@@ -2391,16 +2344,29 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
         if (targetModel !== appliedModel) {
           if (targetModel === OMP_INHERIT_MODEL_SLUG) {
             if (baselineModel !== null && appliedModel !== null) {
-              yield* connection
+              const baseline = baselineModel;
+              const modelData = yield* connection
                 .request(
                   {
                     type: "set_model",
-                    provider: baselineModel.provider,
-                    modelId: baselineModel.modelId,
+                    provider: baseline.provider,
+                    modelId: baseline.modelId,
                   },
                   OMP_REQUEST_TIMEOUT_MS,
                 )
-                .pipe(Effect.ignore);
+                .pipe(
+                  Effect.mapError((cause) =>
+                    protocolError(
+                      `Failed to restore OMP default model '${baseline.provider}/${baseline.modelId}'`,
+                      undefined,
+                      cause,
+                    ),
+                  ),
+                );
+              const cap =
+                nonNegativeInteger(modelData, "contextWindow") ??
+                modelContextWindows.get(`${baseline.provider}/${baseline.modelId}`);
+              if (cap !== undefined && cap > 0) contextWindow = cap;
             }
           } else {
             if (discoveredModels === null) {
@@ -2487,7 +2453,13 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           recordString(currentState, "sessionFile") ?? recordString(currentState, "sessionId");
 
         if (params.forceNewNativeThread === true) {
-          yield* connection.request({ type: "new_session" }, OMP_SESSION_TIMEOUT_MS);
+          const newSessionData = yield* connection.request(
+            { type: "new_session" },
+            OMP_SESSION_TIMEOUT_MS,
+          );
+          if (recordBoolean(newSessionData, "cancelled") === true) {
+            return yield* protocolError("OMP cancelled creating a new session");
+          }
           currentState = yield* connection.request({ type: "get_state" }, OMP_SESSION_TIMEOUT_MS);
           syncModelMetadataFromState(currentState);
         } else if (
@@ -2499,12 +2471,15 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
             existingNativeId.includes("/") ||
             existingNativeId.includes("\\") ||
             existingNativeId.endsWith(".jsonl");
-          yield* connection.request(
+          const switchData = yield* connection.request(
             isPath
               ? { type: "switch_session", sessionPath: existingNativeId }
               : { type: "switch_session", sessionId: existingNativeId },
             OMP_SESSION_TIMEOUT_MS,
           );
+          if (recordBoolean(switchData, "cancelled") === true) {
+            return yield* protocolError("OMP cancelled switching sessions");
+          }
           currentState = yield* connection.request({ type: "get_state" }, OMP_SESSION_TIMEOUT_MS);
           syncModelMetadataFromState(currentState);
         }
@@ -2954,9 +2929,6 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
               });
             }
             pendingPrompts.delete(key);
-            if (responseInput.decision === "acceptForSession") {
-              sessionApprovals.add(pending.approvalKey);
-            }
             const payload = ompUiResponse(pending, responseInput.decision, responseInput.answers);
             yield* connection
               .send({
@@ -3022,19 +2994,15 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           return yield* readSnapshotForThread(snapshotInput.providerThread);
         }),
         forkThread: Effect.fn("OmpAdapter.forkThread")(function* (forkInput) {
-          const boundaryTurn =
-            forkInput.providerTurnId === undefined
-              ? undefined
-              : forkInput.sourceProviderTurns?.find((turn) => turn.id === forkInput.providerTurnId);
-          const entryId =
-            boundaryTurn?.nativeTurnRef?.strength === "strong"
-              ? (boundaryTurn.nativeTurnRef.nativeId ?? undefined)
-              : undefined;
+          if (forkInput.providerTurnId !== undefined) {
+            return yield* new ProviderAdapter.ProviderAdapterForkThreadError({
+              driver: OMP_PROVIDER,
+              providerThreadId: forkInput.sourceProviderThread.id,
+              cause: protocolError("OMP does not support forking from a specific turn"),
+            });
+          }
           const forkResult = yield* connection
-            .request(
-              entryId === undefined ? { type: "fork" } : { type: "fork", entryId },
-              OMP_SESSION_TIMEOUT_MS,
-            )
+            .request({ type: "fork" }, OMP_SESSION_TIMEOUT_MS)
             .pipe(
               Effect.mapError(
                 (cause) =>
@@ -3089,9 +3057,6 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
             pendingBackgroundTasks: [],
             forkedFrom: {
               providerThreadId: forkInput.sourceProviderThread.id,
-              ...(forkInput.providerTurnId === undefined
-                ? {}
-                : { providerTurnId: forkInput.providerTurnId }),
             },
             createdAt,
             updatedAt: createdAt,
@@ -3108,89 +3073,12 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           return forkedProviderThread;
         }),
         rollbackThread: Effect.fn("OmpAdapter.rollbackThread")(function* (rollbackInput) {
-          if (rollbackInput.target.type === "thread_start") {
-            yield* connection.request({ type: "new_session" }, OMP_SESSION_TIMEOUT_MS).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                    driver: OMP_PROVIDER,
-                    providerThreadId: rollbackInput.providerThread.id,
-                    checkpointId: rollbackInput.target.checkpointId,
-                    cause,
-                  }),
-              ),
-            );
-          } else {
-            const targetRef = rollbackInput.target.providerTurn.nativeTurnRef;
-            if (targetRef?.strength !== "strong" || targetRef.nativeId === null) {
-              return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                driver: OMP_PROVIDER,
-                providerThreadId: rollbackInput.providerThread.id,
-                checkpointId: rollbackInput.target.checkpointId,
-                cause: protocolError("OMP turn has no native entry id to roll back to"),
-              });
-            }
-            const navResult = yield* connection
-              .request(
-                { type: "navigate_tree", entryId: targetRef.nativeId },
-                OMP_SESSION_TIMEOUT_MS,
-              )
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                      driver: OMP_PROVIDER,
-                      providerThreadId: rollbackInput.providerThread.id,
-                      checkpointId: rollbackInput.target.checkpointId,
-                      cause,
-                    }),
-                ),
-              );
-            if (recordBoolean(navResult, "cancelled") === true) {
-              return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                driver: OMP_PROVIDER,
-                providerThreadId: rollbackInput.providerThread.id,
-                checkpointId: rollbackInput.target.checkpointId,
-                cause: protocolError("OMP cancelled the conversation rollback"),
-              });
-            }
-          }
-
-          const stateData = yield* connection
-            .request({ type: "get_state" }, OMP_REQUEST_TIMEOUT_MS)
-            .pipe(Effect.orElseSucceed(() => undefined));
-          const nativeId =
-            recordString(stateData, "sessionFile") ??
-            recordString(stateData, "sessionId") ??
-            rollbackInput.providerThread.nativeThreadRef?.nativeId;
-          const updatedAt = yield* DateTime.now;
-          const updatedThread: OrchestrationV2ProviderThread = {
-            ...rollbackInput.providerThread,
-            ...(nativeId === undefined || nativeId === null
-              ? {}
-              : { nativeThreadRef: providerRef(nativeId) }),
-            status: "idle",
-            updatedAt,
-          };
-          if (threadState !== null) {
-            threadState.providerThread = updatedThread;
-          }
-          yield* emit({
-            type: "provider_thread.updated",
+          return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
             driver: OMP_PROVIDER,
-            providerThread: updatedThread,
+            providerThreadId: rollbackInput.providerThread.id,
+            checkpointId: rollbackInput.target.checkpointId,
+            cause: protocolError("OMP does not support conversation rollback"),
           });
-          return yield* readSnapshotForThread(updatedThread).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                  driver: OMP_PROVIDER,
-                  providerThreadId: rollbackInput.providerThread.id,
-                  checkpointId: rollbackInput.target.checkpointId,
-                  cause,
-                }),
-            ),
-          );
         }),
       } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
     }),
@@ -3208,11 +3096,10 @@ export type OmpAdapterDriverEnv =
 export const OmpAdapterDriver: ProviderAdapterDriver<OmpSettings, OmpAdapterDriverEnv> = {
   create: Effect.fn("OmpAdapterDriver.create")(
     function* (input: ProviderAdapterDriverCreateInput<OmpSettings>) {
-      const hostEnvironment = yield* HostProcess.Environment;
       return yield* makeOmpAdapter({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        environment: yield* ompInstanceEnvironment(input.environment),
       });
     },
     (effect, input) =>

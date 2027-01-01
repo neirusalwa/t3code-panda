@@ -27,6 +27,7 @@ describe("ompModelCapabilities", () => {
     const thinking = capabilities.optionDescriptors?.find((d) => d.id === "thinking");
     assert.isDefined(thinking);
     assert.equal(thinking?.type, "select");
+    assert.equal(thinking?.role, "reasoning");
     if (thinking?.type === "select") {
       assert.deepEqual(
         thinking.options.map((o) => o.id),

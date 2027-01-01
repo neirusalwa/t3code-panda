@@ -199,15 +199,22 @@ export const providerHostEnvironment = (
   return next;
 };
 
-/** Each driver's home variable, and the settings that rewrite it at launch. */
-const HOME_VARIABLES: ReadonlyMap<
+/** Each driver's environment variables whose lock also owns the settings that rewrite them at launch. */
+const LOCKED_ENV_CONFIG_FIELDS: ReadonlyMap<
   ProviderDriverKind,
-  { readonly variable: string; readonly fields: ReadonlyArray<string> }
+  { readonly variables: ReadonlyArray<string>; readonly fields: ReadonlyArray<string> }
 > = new Map([
-  [ProviderDriverKind.make("claudeAgent"), { variable: "CLAUDE_CONFIG_DIR", fields: ["homePath"] }],
+  [
+    ProviderDriverKind.make("claudeAgent"),
+    { variables: ["CLAUDE_CONFIG_DIR"], fields: ["homePath"] },
+  ],
   [
     ProviderDriverKind.make("codex"),
-    { variable: "CODEX_HOME", fields: ["homePath", "shadowHomePath"] },
+    { variables: ["CODEX_HOME"], fields: ["homePath", "shadowHomePath"] },
+  ],
+  [
+    ProviderDriverKind.make("omp"),
+    { variables: ["OMP_PROFILE", "PI_PROFILE"], fields: ["profile"] },
   ],
 ]);
 
@@ -364,18 +371,18 @@ export function makeManagedProviders(
         environment: "all",
       });
     } else if (pin !== undefined) {
-      // A home path setting rewrites the provider's home variable at launch, so a lock on that
+      // A home or profile setting rewrites the provider's variable at launch, so a lock on that
       // variable owns the setting too.
-      const home = HOME_VARIABLES.get(driver);
-      const homeLocked =
-        home !== undefined &&
-        (pin.environment ?? []).some(
-          (variable) => variableKey(variable.name) === variableKey(home.variable),
+      const envConfig = LOCKED_ENV_CONFIG_FIELDS.get(driver);
+      const envConfigLocked =
+        envConfig !== undefined &&
+        (pin.environment ?? []).some((variable) =>
+          envConfig.variables.some((name) => variableKey(variable.name) === variableKey(name)),
         );
       rules.set(driver, {
         pin,
         config: pin.locked
-          ? [...pinnedFields(pin), ...bypasses, ...(homeLocked ? home.fields : [])]
+          ? [...pinnedFields(pin), ...bypasses, ...(envConfigLocked ? envConfig.fields : [])]
           : [],
         fill: pin.locked ? [] : pinnedFields(pin),
         environment: pin.locked ? "locked" : "fill",

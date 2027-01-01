@@ -6,7 +6,6 @@ import {
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -28,6 +27,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { VibeSettings } from "../settings.ts";
 import type { VibeAdapterDriverEnv } from "./adapter.ts";
 import { VibeProviderCapabilities } from "./capabilities.ts";
+import { vibeInstanceEnvironment } from "./environment.ts";
 import { buildInitialVibeProviderSnapshot, checkVibeProviderStatus } from "./status.ts";
 import { vibeUsageReader, type VibeUsageReaderEnv } from "./usage.ts";
 
@@ -84,10 +84,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageRe
   }) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const hostHome = yield* HostProcess.HomeDirectory;
-    const processEnv = yield* mergeProviderInstanceEnvironment(
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const processEnv = yield* vibeInstanceEnvironment(environment);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,

@@ -13,9 +13,9 @@ export const OmpProviderCapabilities = {
   threads: {
     canCreateEmptyThread: true,
     canReadThreadSnapshot: true,
-    canRollbackThread: true,
+    canRollbackThread: false,
     canForkThread: true,
-    canForkFromTurn: true,
+    canForkFromTurn: false,
     canForkFromSubagentThread: false,
     exposesNativeThreadId: true,
   },
@@ -82,8 +82,8 @@ export const OmpProviderCapabilities = {
   checkpointing: {
     appCanCheckpointFilesystem: true,
     supportsNestedCheckpointScopes: false,
-    providerCanRollbackConversation: true,
-    providerRollbackReturnsSnapshot: true,
+    providerCanRollbackConversation: false,
+    providerRollbackReturnsSnapshot: false,
     providerCanReadConversationSnapshot: true,
   },
   identity: {

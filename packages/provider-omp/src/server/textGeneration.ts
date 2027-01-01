@@ -1,5 +1,6 @@
 import { TextGenerationError } from "@t3tools/contracts/git";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -8,7 +9,7 @@ import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type { OmpSettings } from "../settings.ts";
-import { buildOmpRpcLaunch, resolveOmpLaunchArgs } from "./launch.ts";
+import { buildOmpRpcLaunch, resolveOmpLaunchArgs, stripAmbientOmpCredentials } from "./launch.ts";
 import { isOmpThinkingLevel } from "./modelCapabilities.ts";
 import {
   makeOmpRpcConnection,
@@ -29,9 +30,11 @@ const ompTurnErrorDetail = (errorMessage: string | undefined) => {
 
 export const makeOmpTextGeneration = Effect.fn("makeOmpTextGeneration")(function* (
   ompSettings: OmpSettings,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment?: NodeJS.ProcessEnv,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const resolvedEnvironment =
+    environment ?? stripAmbientOmpCredentials(yield* HostProcess.Environment);
 
   const runOmpJson: TextGenerationOperations.Runner = Effect.fn("OmpTextGeneration.runOmpJson")(
     function* (request) {
@@ -46,7 +49,7 @@ export const makeOmpTextGeneration = Effect.fn("makeOmpTextGeneration")(function
       const launch = buildOmpRpcLaunch({
         settings: ompSettings,
         launchArgs: resolvedLaunchArgs.args,
-        environment,
+        environment: resolvedEnvironment,
         ephemeral: true,
         disableTools: true,
       });

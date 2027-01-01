@@ -12,12 +12,10 @@ import {
   type ProviderAdapterDriverCreateInput,
 } from "@t3tools/provider-core/server/adapterDriver";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import { readCustomModelEntries } from "@t3tools/shared/model";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -33,6 +31,7 @@ import type * as EffectAcpErrors from "effect-acp/errors";
 
 import type { VibeSettings } from "../settings.ts";
 import { VibeProviderCapabilities } from "./capabilities.ts";
+import { vibeInstanceEnvironment } from "./environment.ts";
 import {
   extractVibeSubagentUpdate,
   refreshVibeAccountUsageLimits,
@@ -211,14 +210,13 @@ export const makeVibeAdapterDriver = (
 ): ProviderAdapterDriver<VibeSettings, VibeAdapterDriverEnv> => ({
   create: Effect.fn("VibeAdapterDriver.create")(
     function* (input: ProviderAdapterDriverCreateInput<VibeSettings>) {
-      const hostEnvironment = yield* HostProcess.Environment;
       const selfInvocation = yield* resolveSelfInvocation();
       const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
       const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
       return yield* makeVibeAdapter({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        environment: yield* vibeInstanceEnvironment(input.environment),
         selfInvocation,
         ...(onUsageLimits === undefined ? {} : { onUsageLimits }),
         nativeLogging: (threadId) =>

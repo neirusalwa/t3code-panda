@@ -1,6 +1,9 @@
 import { trimUnescapedCliArgEdges } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -8,6 +11,46 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import type { OmpSettings } from "../settings.ts";
+
+const OMP_AMBIENT_CREDENTIAL_ENV_VARS: ReadonlySet<string> = new Set([
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_OAUTH_TOKEN",
+  "ANTHROPIC_FOUNDRY_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "MISTRAL_API_KEY",
+  "OPENROUTER_API_KEY",
+  "XAI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "GROQ_API_KEY",
+  "CEREBRAS_API_KEY",
+  "ZAI_API_KEY",
+  "KIMI_API_KEY",
+  "MINIMAX_API_KEY",
+  "STENCIL_API_KEY",
+  "PI_API_KEY",
+  "OMP_API_KEY",
+]);
+
+const OMP_PROFILE_ENV = /^(?:OMP_PROFILE|PI_PROFILE)$/iu;
+
+export function stripAmbientOmpCredentials(hostEnvironment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(hostEnvironment).filter(
+      ([name]) => !OMP_AMBIENT_CREDENTIAL_ENV_VARS.has(name.toUpperCase()),
+    ),
+  );
+}
+
+export const ompInstanceEnvironment = Effect.fn("Omp.instanceEnvironment")(function* (
+  environment: ProviderInstanceEnvironment | undefined,
+  hostEnvironment?: NodeJS.ProcessEnv,
+) {
+  // Ambient API/OAuth keys inherited from the host would override OMP's saved logins.
+  const baseEnv = stripAmbientOmpCredentials(hostEnvironment ?? (yield* HostProcess.Environment));
+  return yield* mergeProviderInstanceEnvironment(environment, baseEnv);
+});
 
 const RESERVED_OMP_LAUNCH_ARGUMENTS = new Set([
   "--approval-mode",
@@ -199,26 +242,47 @@ export function ompApprovalModeForRuntimeMode(
   }
 }
 
+const NO_TOOLS_STRIPPED_VALUE_ARGS = new Set([
+  "--tools",
+  "--only-mcp",
+  "--plugin-dir",
+  "--extension",
+  "-e",
+  "--hook",
+  "--trusted-extension",
+]);
+
 function withoutToolSelectionArgs(args: ReadonlyArray<string>): ReadonlyArray<string> {
   const filtered: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === undefined) continue;
-    if (arg === "--tools" || arg === "--only-mcp" || arg === "--plugin-dir") {
+    if (NO_TOOLS_STRIPPED_VALUE_ARGS.has(arg)) {
       index += 1;
       continue;
     }
-    if (
-      arg === "--no-tools" ||
-      arg.startsWith("--tools=") ||
-      arg.startsWith("--only-mcp=") ||
-      arg.startsWith("--plugin-dir=")
-    ) {
+    if (arg === "--no-tools") continue;
+    const equalsIndex = arg.indexOf("=");
+    if (equalsIndex > 0 && NO_TOOLS_STRIPPED_VALUE_ARGS.has(arg.slice(0, equalsIndex))) {
       continue;
     }
     filtered.push(arg);
   }
   return filtered;
+}
+
+export function ompProfileEnvironment(
+  configuredProfile: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const profile = resolveOmpProfile(configuredProfile, environment);
+  const next: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(environment).filter(([name]) => !OMP_PROFILE_ENV.test(name)),
+  );
+  if (profile !== undefined) {
+    next.OMP_PROFILE = profile;
+  }
+  return next;
 }
 
 export function ompProfileArgs(profile: string | undefined): ReadonlyArray<string> {
@@ -284,10 +348,7 @@ export function buildOmpRpcLaunch(input: {
 
   return {
     args,
-    env: {
-      ...input.environment,
-      ...(profile === undefined ? {} : { OMP_PROFILE: profile }),
-    },
+    env: ompProfileEnvironment(input.settings.profile, input.environment),
   };
 }
 

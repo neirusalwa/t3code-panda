@@ -28,6 +28,9 @@ export interface FakeOmpHandlers {
   readonly onSteer?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
   readonly onAbort?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
   readonly onUiResponse?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
+  readonly onNewSession?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
+  readonly onSwitchSession?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
+  readonly onSetModel?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
   readonly hangGetState?: boolean;
   readonly onGetStateHanging?: Deferred.Deferred<void>;
 }
@@ -230,6 +233,10 @@ export const makeFakeOmp = Effect.fn("makeFakeOmp")(function* (handlers: FakeOmp
           }
 
           if (type === "set_model") {
+            if (handlers.onSetModel) {
+              yield* handlers.onSetModel(record, control);
+              return;
+            }
             yield* emit({
               id,
               type: "response",
@@ -267,6 +274,10 @@ export const makeFakeOmp = Effect.fn("makeFakeOmp")(function* (handlers: FakeOmp
           }
 
           if (type === "new_session") {
+            if (handlers.onNewSession) {
+              yield* handlers.onNewSession(record, control);
+              return;
+            }
             sessionCounter += 1;
             currentSessionFile = `/fake/.omp/agent/sessions/2027-01-01_session-${sessionCounter}.jsonl`;
             storedMessages = [];
@@ -294,6 +305,10 @@ export const makeFakeOmp = Effect.fn("makeFakeOmp")(function* (handlers: FakeOmp
           }
 
           if (type === "switch_session") {
+            if (handlers.onSwitchSession) {
+              yield* handlers.onSwitchSession(record, control);
+              return;
+            }
             if (typeof record["sessionPath"] === "string") {
               currentSessionFile = record["sessionPath"];
             }

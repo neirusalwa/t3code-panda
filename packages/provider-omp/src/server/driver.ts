@@ -7,7 +7,6 @@ import {
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   makeLazyProviderAdapter,
   makeLazyProviderTextGeneration,
@@ -41,7 +40,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { OmpSettings } from "../settings.ts";
 import type { OmpAdapterDriverEnv } from "./adapter.ts";
 import { OmpProviderCapabilities } from "./capabilities.ts";
-import { resolveOmpProfile } from "./launch.ts";
+import { ompInstanceEnvironment, resolveOmpProfile } from "./launch.ts";
 import {
   buildInitialOmpProviderSnapshot,
   checkOmpProviderStatus,
@@ -49,7 +48,7 @@ import {
   enrichOmpSnapshot,
 } from "./status.ts";
 import { ompUsageReader, type OmpUsageReaderEnv } from "./usage.ts";
-import { probeOmpUsageLimits } from "./usageLimits.ts";
+import { probeOmpUsageLimitsWithAccess } from "./usageLimits.ts";
 
 const decodeOmpSettings = Schema.decodeSync(OmpSettings);
 const DRIVER_KIND = ProviderDriverKind.make("omp");
@@ -129,6 +128,7 @@ export const OmpDriver: ProviderDriver<OmpSettings, OmpDriverEnv, OmpUsageReader
     accentColor,
     environment,
     enabled,
+    usageAccess = Effect.succeed(false),
     config,
   }) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -138,7 +138,7 @@ export const OmpDriver: ProviderDriver<OmpSettings, OmpDriverEnv, OmpUsageReader
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const host = yield* ProviderHost.ProviderHost;
     const probeCwd = pathService.join(host.paths.providerStatusCacheDir, "omp-status-probe");
-    const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const processEnv = yield* ompInstanceEnvironment(environment);
     const effectiveConfig = {
       ...config,
       enabled,
@@ -170,15 +170,24 @@ export const OmpDriver: ProviderDriver<OmpSettings, OmpDriverEnv, OmpUsageReader
       .pipe(
         Effect.ignore,
         Effect.andThen(
-          checkOmpProviderStatus(effectiveConfig, processEnv, probeCwd, host.compatibility),
+          checkOmpProviderStatus(
+            effectiveConfig,
+            processEnv,
+            probeCwd,
+            host.compatibility,
+            usageAccess,
+          ),
         ),
         Effect.map(stampIdentity),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
 
-    const checkUsageLimits = probeOmpUsageLimits(effectiveConfig, processEnv, probeCwd).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
+    const checkUsageLimits = probeOmpUsageLimitsWithAccess(
+      usageAccess,
+      effectiveConfig,
+      processEnv,
+      probeCwd,
+    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<OmpSettings>>({
@@ -229,7 +238,13 @@ export const OmpDriver: ProviderDriver<OmpSettings, OmpDriverEnv, OmpUsageReader
           instanceId,
           settings: effectiveConfig,
           environment: processEnv,
-          onUsageLimits: () => (snapshot.refreshUsage?.() ?? Effect.void).pipe(Effect.ignore),
+          onUsageLimits: () =>
+            usageAccess.pipe(
+              Effect.flatMap((allowed) =>
+                allowed ? (snapshot.refreshUsage?.() ?? Effect.void) : Effect.void,
+              ),
+              Effect.ignore,
+            ),
         }),
     });
 

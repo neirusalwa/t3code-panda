@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,6 +13,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { VibeSettings } from "../settings.ts";
+import { vibeInstanceEnvironment } from "./environment.ts";
 import {
   buildInitialVibeProviderSnapshot,
   checkVibeProviderStatus,
@@ -289,5 +291,30 @@ describe("Vibe status and passive model discovery", () => {
       assert.strictEqual(status.models.length, 1);
       assert.strictEqual(status.models[0]?.slug, "default");
     }),
+  );
+
+  it.effect(
+    "strips ambient MISTRAL_API_KEY and VIBE_API_KEY unless explicitly configured on the instance",
+    () =>
+      Effect.gen(function* () {
+        const hostEnv: NodeJS.ProcessEnv = {
+          PATH: "/usr/bin",
+          MISTRAL_API_KEY: "ambient-mistral-key",
+          VIBE_API_KEY: "ambient-vibe-key",
+          VIBE_HOME: "/custom/vibe",
+        };
+        const stripped = yield* vibeInstanceEnvironment(undefined).pipe(
+          Effect.provideService(HostProcess.Environment, hostEnv),
+        );
+        assert.isUndefined(stripped.MISTRAL_API_KEY);
+        assert.isUndefined(stripped.VIBE_API_KEY);
+        assert.strictEqual(stripped.VIBE_HOME, "/custom/vibe");
+
+        const explicit = yield* vibeInstanceEnvironment([
+          { name: "MISTRAL_API_KEY", value: "instance-mistral-key", sensitive: true },
+        ]).pipe(Effect.provideService(HostProcess.Environment, hostEnv));
+        assert.strictEqual(explicit.MISTRAL_API_KEY, "instance-mistral-key");
+        assert.isUndefined(explicit.VIBE_API_KEY);
+      }),
   );
 });

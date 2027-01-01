@@ -249,6 +249,7 @@ const runVibeAcpCli = Effect.fn("VibeProvider.runVibeAcpCli")(function* (
     command,
     ChildProcess.make(spawnCommand.command, spawnCommand.args, {
       env: environment,
+      extendEnv: false,
       shell: spawnCommand.shell,
     }),
   );
@@ -277,6 +278,7 @@ export const probeVibeAppServerConfig = Effect.fn("VibeProvider.probeVibeAppServ
       .spawn(
         ChildProcess.make(resolved.value.command, resolved.value.args, {
           env: environment,
+          extendEnv: false,
           shell: resolved.value.shell,
           forceKillAfter: "1 second",
         }),

@@ -392,6 +392,46 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
           [...(codexHome.summary?.limits?.providers?.lockedInstanceFields?.[codex] ?? [])],
           ["config.homePath", "config.shadowHomePath"],
         );
+        // OMP's profile setting rewrites OMP_PROFILE/PI_PROFILE at launch, so locking either owns it.
+        const omp = ProviderDriverKind.make("omp");
+        const ompId = ProviderInstanceId.make("omp");
+        for (const envName of ["OMP_PROFILE", "PI_PROFILE"] as const) {
+          const ompProfileLocked = yield* ManagedPolicy.fromDocument("/test/policy.json", {
+            schemaVersion: 1,
+            organization: "Example Corp",
+            limits: {
+              providers: {
+                instances: {
+                  [omp]: {
+                    locked: true,
+                    environment: [{ name: envName, value: "corp" }],
+                  },
+                },
+              },
+            },
+          });
+          const ompConfig = ompProfileLocked.providers.applyLimits({
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [ompId]: { driver: omp, config: { profile: "personal" } },
+            },
+          }).providerInstances[ompId]?.config;
+          assert.deepEqual(ompConfig, {});
+          assert.include(
+            ompProfileLocked.summary?.limits?.providers?.lockedInstanceFields?.[omp] ?? [],
+            "config.profile",
+          );
+          const rejected = ompProfileLocked.providers.vetWrite(DEFAULT_SERVER_SETTINGS, {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [ompId]: { driver: omp, config: { profile: "personal" } },
+            },
+          });
+          assert.deepEqual(rejected, {
+            _tag: "Locked",
+            path: `providerInstances.${ompId}.config.profile`,
+          });
+        }
         // A server URL makes OpenCode skip the local launch a pin sets, so the pin owns it too.
         const opencode = ProviderDriverKind.make("opencode");
         const opencodePinned = yield* ManagedPolicy.fromDocument("/test/policy.json", {

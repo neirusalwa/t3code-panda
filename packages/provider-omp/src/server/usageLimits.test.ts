@@ -98,7 +98,7 @@ describe("parseOmpUsageJson", () => {
 
     const [session, weekly, monthly] = parsed.usageLimits.windows;
     assert.deepInclude(session, {
-      id: "stencil:5h",
+      id: "stencil:wrk_fpfxlxw2yri3l5bn/user@example.com:5h",
       kind: "session",
       usedPercent: 0,
       windowDurationMins: 300,
@@ -107,7 +107,7 @@ describe("parseOmpUsageJson", () => {
     assert.include(session!.label, "5 Hour");
 
     assert.deepInclude(weekly, {
-      id: "stencil:7d",
+      id: "stencil:wrk_fpfxlxw2yri3l5bn/user@example.com:7d",
       kind: "weekly",
       usedPercent: 34.09,
       windowDurationMins: 10080,
@@ -116,13 +116,68 @@ describe("parseOmpUsageJson", () => {
     });
 
     assert.deepInclude(monthly, {
-      id: "stencil:30d",
+      id: "stencil:wrk_fpfxlxw2yri3l5bn/user@example.com:30d",
       kind: "monthly",
       usedPercent: 0,
       windowDurationMins: 43200,
       providerIds: ["stencil"],
     });
     assert.include(monthly!.label, "media");
+  });
+
+  it("scopes window IDs by provider and account identity so shared bare limit IDs never collide", () => {
+    const parsed = parseOmpUsageJson(
+      {
+        generatedAt: 1798843200000,
+        reports: [
+          {
+            provider: "openai",
+            metadata: { workspaceId: "wrk_openai_1", email: "dev@example.com" },
+            limits: [
+              {
+                id: "5h",
+                label: "5 Hour",
+                window: { id: "5h", label: "5 Hour", durationMs: 18000000 },
+                amount: { usedFraction: 0.25 },
+              },
+            ],
+          },
+          {
+            provider: "anthropic",
+            metadata: { workspaceId: "wrk_anthropic_1", email: "dev@example.com" },
+            limits: [
+              {
+                id: "5h",
+                label: "5 Hour",
+                window: { id: "5h", label: "5 Hour", durationMs: 18000000 },
+                amount: { usedFraction: 0.6 },
+              },
+            ],
+          },
+          {
+            provider: "openai",
+            metadata: { workspaceId: "wrk_openai_2", email: "other@example.com" },
+            limits: [
+              {
+                id: "5h",
+                label: "5 Hour",
+                window: { id: "5h", label: "5 Hour", durationMs: 18000000 },
+                amount: { usedFraction: 0.8 },
+              },
+            ],
+          },
+        ],
+      },
+      "2027-01-01T00:00:00.000Z",
+    );
+    assert.isDefined(parsed);
+    if (!parsed) return;
+
+    assert.lengthOf(parsed.usageLimits.windows, 3);
+    const byId = new Map(parsed.usageLimits.windows.map((w) => [w.id, w]));
+    assert.equal(byId.get("openai:wrk_openai_1/dev@example.com:5h")?.usedPercent, 25);
+    assert.equal(byId.get("anthropic:wrk_anthropic_1/dev@example.com:5h")?.usedPercent, 60);
+    assert.equal(byId.get("openai:wrk_openai_2/other@example.com:5h")?.usedPercent, 80);
   });
 
   it("supports multiple subscription providers, percent/ratio fallbacks, and reset credits", () => {
@@ -227,6 +282,37 @@ describe("probeOmpUsageLimits", () => {
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
       assert.equal(result?.usageLimits.unavailable?.reason, "probeFailed");
+    }),
+  );
+
+  it.effect("clears inherited OMP_PROFILE and PI_PROFILE when profile is explicitly default", () =>
+    Effect.gen(function* () {
+      let spawnedEnv: Record<string, unknown> | undefined;
+      let spawnedArgs: ReadonlyArray<string> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag === "StandardCommand") {
+          spawnedEnv = command.options.env;
+          spawnedArgs = command.args.map(String);
+        }
+        return Effect.succeed(
+          makeFakeChildHandle({
+            pid: ChildProcessSpawner.ProcessId(44),
+            stdout: Stream.make(new TextEncoder().encode(JSON.stringify(STENCIL_USAGE_FIXTURE))),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            isRunning: Effect.succeed(false),
+          }),
+        );
+      });
+
+      yield* probeOmpUsageLimits(
+        { binaryPath: "omp", profile: "default" },
+        { OMP_PROFILE: "work", PI_PROFILE: "legacy", PATH: "/usr/bin" },
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+      assert.notInclude(spawnedArgs, "--profile=work");
+      assert.isUndefined(spawnedEnv?.["OMP_PROFILE"]);
+      assert.isUndefined(spawnedEnv?.["PI_PROFILE"]);
+      assert.equal(spawnedEnv?.["PATH"], "/usr/bin");
     }),
   );
 });

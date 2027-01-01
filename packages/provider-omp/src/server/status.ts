@@ -21,6 +21,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
@@ -40,7 +41,7 @@ import {
   withOmpBuiltinSlashCommands,
   type OmpDiscoveredCommands,
 } from "./commands.ts";
-import { buildOmpRpcLaunch, resolveOmpLaunchArgs } from "./launch.ts";
+import { buildOmpRpcLaunch, resolveOmpLaunchArgs, stripAmbientOmpCredentials } from "./launch.ts";
 import { EMPTY_OMP_MODEL_CAPABILITIES, ompModelCapabilities } from "./modelCapabilities.ts";
 import {
   makeOmpRpcConnection,
@@ -49,13 +50,14 @@ import {
   ompRecordField as recordField,
   ompRecordString as recordString,
 } from "./rpc.ts";
-import { probeOmpUsageLimits } from "./usageLimits.ts";
+import { probeOmpUsageLimitsWithAccess } from "./usageLimits.ts";
 
 const OMP_PRESENTATION = {
   displayName: "OMP",
   showInteractionModeToggle: false,
   supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
   reportsContextWindow: true,
+  supportsConversationRollback: false,
 } as const;
 
 const VERSION_PROBE_TIMEOUT_MS = 10_000;
@@ -293,6 +295,7 @@ export const runOmpVersionCommand = Effect.fn("OmpProviderStatus.runOmpVersionCo
     command,
     ChildProcess.make(spawnCommand.command, spawnCommand.args, {
       env: environment,
+      extendEnv: false,
       shell: spawnCommand.shell,
       ...(cwd === undefined ? {} : { cwd }),
     }),
@@ -336,9 +339,10 @@ export const buildInitialOmpProviderSnapshot = Effect.fn(
 
 export const checkOmpProviderStatus = Effect.fn("checkOmpProviderStatus")(function* (
   ompSettings: OmpSettings,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment?: NodeJS.ProcessEnv,
   cwd?: string,
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
+  usageAccess: Effect.Effect<boolean> = Effect.succeed(false),
 ): Effect.fn.Return<ServerProviderDraft, never, ChildProcessSpawner.ChildProcessSpawner> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fallbackModels = ompModelsFromSettings(ompSettings.customModels);
@@ -359,10 +363,12 @@ export const checkOmpProviderStatus = Effect.fn("checkOmpProviderStatus")(functi
     });
   }
 
-  const probeEnvironment = providerProbeEnvironment(environment);
+  const resolvedEnvironment =
+    environment ?? stripAmbientOmpCredentials(yield* HostProcess.Environment);
+  const probeEnvironment = providerProbeEnvironment(resolvedEnvironment);
   const versionResult = yield* runOmpVersionCommand(ompSettings, probeEnvironment, cwd).pipe(
     Effect.timeoutOption(
-      resolveProviderProbeTimeoutMs("omp", VERSION_PROBE_TIMEOUT_MS, environment),
+      resolveProviderProbeTimeoutMs("omp", VERSION_PROBE_TIMEOUT_MS, resolvedEnvironment),
     ),
     Effect.result,
   );
@@ -480,11 +486,11 @@ export const checkOmpProviderStatus = Effect.fn("checkOmpProviderStatus")(functi
     [
       discoverOmpViaRpc(ompSettings, probeEnvironment, resolvedLaunchArgs.args, cwd).pipe(
         Effect.timeoutOption(
-          resolveProviderProbeTimeoutMs("omp", OMP_RPC_DISCOVERY_TIMEOUT_MS, environment),
+          resolveProviderProbeTimeoutMs("omp", OMP_RPC_DISCOVERY_TIMEOUT_MS, resolvedEnvironment),
         ),
         Effect.exit,
       ),
-      probeOmpUsageLimits(ompSettings, probeEnvironment, cwd),
+      probeOmpUsageLimitsWithAccess(usageAccess, ompSettings, probeEnvironment, cwd),
     ],
     { concurrency: "unbounded" },
   );

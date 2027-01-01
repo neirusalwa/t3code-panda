@@ -119,7 +119,7 @@ AdapterContract.suite("OmpAdapter", {
       const adapter = yield* makeFakeOmpAdapter(fake);
       return {
         adapter,
-        responseFor: () => ({ decision: "accept" as const }),
+        responseFor: () => ({ answers: { "ui-approve-1": "Approve Once" } }),
         assertResponse: () =>
           Effect.sync(() => {
             assert.isTrue(receivedApproval);
@@ -261,12 +261,6 @@ AdapterContract.suite("OmpAdapter", {
       };
     }),
   forkThread: () =>
-    Effect.gen(function* () {
-      const fake = yield* makeFakeOmp();
-      const adapter = yield* makeFakeOmpAdapter(fake);
-      return { adapter };
-    }),
-  rollbackThread: () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp();
       const adapter = yield* makeFakeOmpAdapter(fake);
