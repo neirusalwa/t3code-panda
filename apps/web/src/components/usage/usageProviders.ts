@@ -46,6 +46,16 @@ export const PROVIDER_PRESENTATION = {
     color: "#4d9f8a",
     driverKind: ProviderDriverKind.make("pi"),
   },
+  omp: {
+    label: "OMP",
+    color: "#6ea862",
+    driverKind: ProviderDriverKind.make("omp"),
+  },
+  vibe: {
+    label: "Vibe",
+    color: "#fa500f",
+    driverKind: ProviderDriverKind.make("vibe"),
+  },
   githubCopilot: {
     label: "GitHub Copilot",
     color: "#be62bb",

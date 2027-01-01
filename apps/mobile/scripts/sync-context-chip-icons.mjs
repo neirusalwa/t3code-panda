@@ -101,7 +101,7 @@ function bundledPath(viewBox) {
   return path;
 }
 const packageClients = await Promise.all(
-  ["copilot", "cursor", "fx", "kiro", "muse", "opencode", "pi"].map(async (name) => {
+  ["copilot", "cursor", "fx", "kiro", "muse", "omp", "opencode", "pi", "vibe"].map(async (name) => {
     const module = await import(
       NodeURL.pathToFileURL(
         NodePath.join(repositoryRoot, `packages/provider-${name}/src/client.ts`),
@@ -136,7 +136,8 @@ const providerLogos = [
     svg: providerSvg("0 0 256 257", [{ d: bundledPath("0 0 256 257"), fill: "#D97757" }]),
   },
   ...packageClients.map(({ driverKind, icon }) => {
-    const tintsIcon = icon.fill.light !== icon.fill.dark;
+    const tintsIcon =
+      icon.fill.light !== icon.fill.dark && !icon.paths.every((path) => path.fill !== undefined);
     return {
       driverKind,
       tintsIcon,

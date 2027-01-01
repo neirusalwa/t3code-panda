@@ -38,8 +38,10 @@ const PROVIDER_CHIPS: Readonly<Record<string, { readonly accent?: string }>> = {
   githubCopilot: {},
   kiro: { accent: "#9046FF" },
   muse: { accent: "#0081fb" },
+  omp: {},
   opencode: {},
   pi: {},
+  vibe: { accent: "#FA500F" },
 };
 
 /** Whether `text` can hold a `$skill` or a model mention: the cheap test before any state is read. */

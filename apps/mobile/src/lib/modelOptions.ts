@@ -15,7 +15,7 @@ import type { ServerConfig as T3ServerConfig } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { withStoredModelOptions } from "@t3tools/client-runtime/model-option-memory";
-import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import { getProviderClient, resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 
@@ -70,10 +70,7 @@ function providerDisplayLabel(provider: {
   readonly instanceId: string;
 }): string {
   if (provider.displayName) return provider.displayName;
-  if (provider.driver === "codex") return "Codex";
-  if (provider.driver === "claudeAgent") return "Claude";
-  if (provider.driver === "pi") return "Pi";
-  return provider.instanceId;
+  return getProviderClient(provider.driver)?.label ?? provider.instanceId;
 }
 
 function isProviderEnabledForProject(

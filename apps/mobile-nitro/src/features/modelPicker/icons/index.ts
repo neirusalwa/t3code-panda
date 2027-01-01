@@ -19,12 +19,16 @@ import kiroLight from "./kiro-light.svg";
 import kiroDark from "./kiro-dark.svg";
 import museLight from "./muse-light.svg";
 import museDark from "./muse-dark.svg";
+import ompLight from "./omp-light.svg";
+import ompDark from "./omp-dark.svg";
 import opencodeLight from "./opencode-light.svg";
 import opencodeDark from "./opencode-dark.svg";
 import openrouterLight from "./openrouter-light.svg";
 import openrouterDark from "./openrouter-dark.svg";
 import piLight from "./pi-light.svg";
 import piDark from "./pi-dark.svg";
+import vibeLight from "./vibe-light.svg";
+import vibeDark from "./vibe-dark.svg";
 import antigravity from "./antigravity.png";
 
 export const providerIcons: Record<string, { light: ImageLoader; dark: ImageLoader }> = {
@@ -37,8 +41,10 @@ export const providerIcons: Record<string, { light: ImageLoader; dark: ImageLoad
   grok: { light: grokLight, dark: grokDark },
   kiro: { light: kiroLight, dark: kiroDark },
   muse: { light: museLight, dark: museDark },
+  omp: { light: ompLight, dark: ompDark },
   opencode: { light: opencodeLight, dark: opencodeDark },
   openrouter: { light: openrouterLight, dark: openrouterDark },
   pi: { light: piLight, dark: piDark },
+  vibe: { light: vibeLight, dark: vibeDark },
   antigravity: { light: antigravity, dark: antigravity },
 };

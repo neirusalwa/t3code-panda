@@ -71,6 +71,7 @@ import {
   type RateTable,
   sameRateTable,
 } from "./usagePricing.ts";
+import { ompLaunchSessionDir } from "@t3tools/provider-omp/server/usage";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   DESKTOP_HOST_SCOPE_ENV,
@@ -1155,6 +1156,10 @@ export const make = Effect.gen(function* () {
     "USERPROFILE",
     "PI_CODING_AGENT_DIR",
     "PI_CODING_AGENT_SESSION_DIR",
+    "PI_CONFIG_DIR",
+    "PI_PROFILE",
+    "OMP_PROFILE",
+    "VIBE_HOME",
     "GROK_HOME",
     "OPENCODE_DATA_DIR",
     "XDG_DATA_HOME",
@@ -1198,6 +1203,12 @@ export const make = Effect.gen(function* () {
         const piSessionDir =
           instance.driver === "pi" && typeof instanceConfig?.["launchArgs"] === "string"
             ? (piLaunchSessionDir(instanceConfig["launchArgs"]) ?? null)
+            : instance.driver === "omp" && typeof instanceConfig?.["launchArgs"] === "string"
+              ? (ompLaunchSessionDir(instanceConfig["launchArgs"]) ?? null)
+              : null;
+        const ompProfile =
+          instance.driver === "omp" && typeof instanceConfig?.["profile"] === "string"
+            ? instanceConfig["profile"]
             : null;
         const cursorKeyVar =
           instance.driver === "cursor"
@@ -1222,6 +1233,7 @@ export const make = Effect.gen(function* () {
           typeof instanceConfig?.["homePath"] === "string" ? instanceConfig["homePath"] : null,
           typeof instanceConfig?.["binaryPath"] === "string" ? instanceConfig["binaryPath"] : null,
           piSessionDir,
+          ompProfile,
           cursorAccountDiscriminator,
           safeEnv,
         ] as const;

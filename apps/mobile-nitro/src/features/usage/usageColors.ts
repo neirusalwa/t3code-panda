@@ -13,6 +13,8 @@ export function useProviderColors(): Record<UsageProviderKind, string> {
     opencode: "#5b9bbd",
     antigravity: "#8c7bd1",
     pi: "#4d9f8a",
+    omp: "#6ea862",
+    vibe: "#fa500f",
     githubCopilot: "#be62bb",
     muse: "#0866ff",
   };

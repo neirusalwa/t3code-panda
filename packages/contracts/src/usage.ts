@@ -21,6 +21,8 @@ export const UsageProviderKind = Schema.Literals([
   "opencode",
   "antigravity",
   "pi",
+  "omp",
+  "vibe",
   "muse",
   "githubCopilot",
 ]);

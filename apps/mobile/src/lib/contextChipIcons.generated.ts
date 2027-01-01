@@ -59,6 +59,10 @@ export const PROVIDER_CHIP_ICONS: Readonly<
     tintsIcon: false,
     accent: "#0081fb",
   },
+  omp: {
+    source: require("../../assets/context-chip-icons/provider-omp.png"),
+    tintsIcon: true,
+  },
   opencode: {
     source: require("../../assets/context-chip-icons/provider-opencode.png"),
     tintsIcon: true,
@@ -66,6 +70,11 @@ export const PROVIDER_CHIP_ICONS: Readonly<
   pi: {
     source: require("../../assets/context-chip-icons/provider-pi.png"),
     tintsIcon: true,
+  },
+  vibe: {
+    source: require("../../assets/context-chip-icons/provider-vibe.png"),
+    tintsIcon: false,
+    accent: "#FA500F",
   },
   antigravity: {
     source: require("../../assets/antigravity.png"),

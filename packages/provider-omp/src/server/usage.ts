@@ -20,8 +20,7 @@ import type { OmpSettings } from "../settings.ts";
 import { OMP_ARGUMENTS_WITH_VALUES, resolveOmpLaunchArgs, resolveOmpProfile } from "./launch.ts";
 
 export const OMP_FAUX_PROVIDER = "faux";
-// `"omp"` is registered on UsageProviderKind during the serialized contracts wiring phase.
-const OMP_USAGE_PROVIDER = "omp" as unknown as UsageProviderKind;
+const OMP_USAGE_PROVIDER: UsageProviderKind = "omp";
 
 const OmpScanState = Schema.Struct({ sessionId: Schema.mutableKey(Schema.String) });
 

@@ -16,8 +16,7 @@ import * as Schema from "effect/Schema";
 
 import type { VibeSettings } from "../settings.ts";
 
-// `"vibe"` is added to `UsageProviderKind` in `@t3tools/contracts/usage` during server registration.
-export const VIBE_USAGE_PROVIDER = "vibe" as UsageProviderKind;
+export const VIBE_USAGE_PROVIDER: UsageProviderKind = "vibe";
 
 const VibeUsageSnapshot = Schema.Struct({
   input_tokens: Schema.optional(Schema.Unknown),
@@ -215,9 +214,7 @@ export const vibeUsageReader: ProviderUsageReader<VibeSettings, VibeUsageReaderE
     for (const instance of instances) {
       dirs.add(resolveVibeSessionLogsDir(instance.environment, hostHome, platform, path));
     }
-    if (dirs.size === 0) {
-      dirs.add(resolveVibeSessionLogsDir({}, hostHome, platform, path));
-    }
+    if (dirs.size === 0) return [];
 
     const cutoffMs = Math.max(windowStartMs, retentionCutoffMs);
 
