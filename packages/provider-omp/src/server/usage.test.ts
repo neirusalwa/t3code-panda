@@ -3,8 +3,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
+import { OmpSettings } from "../settings.ts";
 import { ompUsageFormat, ompUsageReader, resolveOmpSessionsDir } from "./usage.ts";
+
+const decodeOmpSettings = Schema.decodeSync(OmpSettings);
 
 describe("OMP transcript usage reader", () => {
   it("parses OMP assistant message usage with reasoningTokens and model_usage entries", () => {
@@ -115,6 +122,22 @@ describe("OMP transcript usage reader", () => {
           ),
           "01a2c68f",
         );
+
+        const defaultDirs = yield* ompUsageReader
+          .directories(
+            {
+              instanceId: ProviderInstanceId.make("omp"),
+              configured: true,
+              config: decodeOmpSettings({ enabled: true, profile: "default" }),
+              environment: { OMP_PROFILE: "personal", PI_PROFILE: "legacy" },
+            },
+            { awaitRefresh: false },
+          )
+          .pipe(
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(HostProcess.Platform, "linux"),
+          );
+        assert.deepEqual(defaultDirs, [{ dir: path.join(home, ".omp", "agent", "sessions") }]);
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

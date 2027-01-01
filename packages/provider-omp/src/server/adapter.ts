@@ -2407,7 +2407,15 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
         if (desiredThinking !== null && desiredThinking !== appliedThinking) {
           yield* connection
             .request({ type: "set_thinking_level", level: desiredThinking }, OMP_REQUEST_TIMEOUT_MS)
-            .pipe(Effect.ignore);
+            .pipe(
+              Effect.mapError((cause) =>
+                protocolError(
+                  `Failed to set OMP thinking level '${desiredThinking}'`,
+                  undefined,
+                  cause,
+                ),
+              ),
+            );
           appliedThinking = desiredThinking;
         }
       });

@@ -411,5 +411,41 @@ describe("OMP provider status probe", () => {
     assert.include(normalLaunch.args, "--profile=staging");
     assert.equal(normalLaunch.env.OMP_PROFILE, "staging");
     assert.isUndefined(normalLaunch.env.PI_PROFILE);
+
+    const explicitNoTools = resolveOmpLaunchArgs(
+      "--no-tools --extension ./ext-a.ts --hook ./hook-a.ts --offline",
+    );
+    assert.isTrue(explicitNoTools.ok);
+    if (!explicitNoTools.ok) return;
+    const explicitNoToolsLaunch = buildOmpRpcLaunch({
+      settings: decodeOmpSettings({ enabled: true }),
+      launchArgs: explicitNoTools.args,
+      environment: { PATH: "/usr/bin" },
+      mcpPluginDir: "/tmp/t3-omp-mcp",
+    });
+    assert.equal(explicitNoToolsLaunch.args.filter((arg) => arg === "--no-tools").length, 1);
+    assert.include(explicitNoToolsLaunch.args, "--offline");
+    assert.notInclude(explicitNoToolsLaunch.args, "--extension");
+    assert.notInclude(explicitNoToolsLaunch.args, "./ext-a.ts");
+    assert.notInclude(explicitNoToolsLaunch.args, "--hook");
+    assert.notInclude(explicitNoToolsLaunch.args, "--plugin-dir");
+    assert.notInclude(explicitNoToolsLaunch.args, "/tmp/t3-omp-mcp");
   });
+
+  it.effect(
+    "strips ambient profile aliases from host env when instance configures PI_PROFILE or OMP_PROFILE",
+    () =>
+      Effect.gen(function* () {
+        const hostEnv: NodeJS.ProcessEnv = {
+          PATH: "/usr/bin",
+          OMP_PROFILE: "personal",
+          PI_PROFILE: "legacy",
+        };
+        const resolved = yield* ompInstanceEnvironment([
+          { name: "PI_PROFILE", value: "corp", sensitive: false },
+        ]).pipe(Effect.provideService(HostProcess.Environment, hostEnv));
+        assert.isUndefined(resolved.OMP_PROFILE);
+        assert.equal(resolved.PI_PROFILE, "corp");
+      }),
+  );
 });

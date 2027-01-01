@@ -163,12 +163,11 @@ export const ompUsageReader: ProviderUsageReader<OmpSettings, OmpUsageReaderEnv>
     const sessionDirArg = config === undefined ? undefined : ompLaunchSessionDir(config.launchArgs);
     const launchDir =
       sessionDirArg === undefined ? undefined : expandHomePath(sessionDirArg, launchHome);
-    const profile = resolveOmpProfile(config?.profile, environment);
     return [
       ...(launchDir !== undefined && path.isAbsolute(launchDir)
         ? [{ dir: path.resolve(launchDir) }]
         : []),
-      { dir: yield* resolveOmpSessionsDir(environment, launchHome, profile) },
+      { dir: yield* resolveOmpSessionsDir(environment, launchHome, config?.profile) },
     ];
   }),
 };

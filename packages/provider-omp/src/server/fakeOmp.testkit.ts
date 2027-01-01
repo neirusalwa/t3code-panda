@@ -31,6 +31,7 @@ export interface FakeOmpHandlers {
   readonly onNewSession?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
   readonly onSwitchSession?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
   readonly onSetModel?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
+  readonly onSetThinkingLevel?: (record: OmpRpcRecord, ctx: FakeOmpControl) => Effect.Effect<void>;
   readonly hangGetState?: boolean;
   readonly onGetStateHanging?: Deferred.Deferred<void>;
 }
@@ -171,7 +172,6 @@ export const makeFakeOmp = Effect.fn("makeFakeOmp")(function* (handlers: FakeOmp
             type === "set_subagent_subscription" ||
             type === "set_ask_dialog" ||
             type === "set_session_name" ||
-            type === "set_thinking_level" ||
             type === "cancel_subagent"
           ) {
             yield* emit({ id, type: "response", command: type, success: true });
@@ -248,6 +248,15 @@ export const makeFakeOmp = Effect.fn("makeFakeOmp")(function* (handlers: FakeOmp
                 contextWindow: 200_000,
               },
             });
+            return;
+          }
+
+          if (type === "set_thinking_level") {
+            if (handlers.onSetThinkingLevel) {
+              yield* handlers.onSetThinkingLevel(record, control);
+              return;
+            }
+            yield* emit({ id, type: "response", command: "set_thinking_level", success: true });
             return;
           }
 

@@ -594,4 +594,59 @@ describe("OmpAdapter OMP-native behaviors", () => {
         assert.equal(harness.session.providerSession.model, "openai/gpt-5");
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+
+  it.effect("propagates set_thinking_level rejection and retries on a subsequent attempt", () =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const fake = yield* makeFakeOmp({
+        onSetThinkingLevel: (record, ctx) => {
+          attempts += 1;
+          if (attempts === 1) {
+            return ctx.emit({
+              id: record["id"],
+              type: "response",
+              command: "set_thinking_level",
+              success: false,
+              error: "Thinking level max not supported",
+            });
+          }
+          return ctx.emit({
+            id: record["id"],
+            type: "response",
+            command: "set_thinking_level",
+            success: true,
+          });
+        },
+      });
+      const adapter = yield* makeFakeOmpAdapter(fake);
+      const harness = yield* AdapterHarness.open(adapter, { model: "default" });
+      const thread = yield* harness.ensureThread();
+
+      const applyModelSelection = harness.session.applyModelSelection;
+      assert.isDefined(applyModelSelection);
+      if (applyModelSelection === undefined) return;
+
+      const selection = {
+        providerThread: thread.currentProviderThread(),
+        modelSelection: {
+          instanceId: OMP_INSTANCE_ID,
+          model: "default",
+          options: [{ id: "thinking", value: "max" }],
+        },
+      };
+      const firstExit = yield* Effect.exit(applyModelSelection(selection));
+      assert.isTrue(Exit.isFailure(firstExit));
+      if (Exit.isFailure(firstExit)) {
+        assert.equal(
+          (Cause.squash(firstExit.cause) as { readonly _tag?: string })._tag,
+          "ProviderAdapterProtocolError",
+        );
+      }
+      assert.equal(attempts, 1);
+
+      // Retrying the same level must hit OMP again instead of thinking it was already applied.
+      yield* applyModelSelection(selection);
+      assert.equal(attempts, 2);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 });

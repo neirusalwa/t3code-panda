@@ -258,6 +258,7 @@ interface DriverRule {
   readonly config: ReadonlyArray<string>;
   readonly fill: ReadonlyArray<PinnedConfigField>;
   readonly environment: "all" | "locked" | "fill";
+  readonly lockedEnvAliases: ReadonlyArray<string>;
 }
 
 const pinnedValue = (pin: ManagedProviderInstance | undefined, field: string): unknown =>
@@ -289,10 +290,11 @@ const overlayInstance = (
     rule.environment === "all" ? pinnedEnvironment : [];
   if (rule.environment !== "all") {
     const seen = new Set<string>();
-    // A user's override would replace launch arguments the administrator locked.
-    const overrides = rule.config.includes("launchArgs")
-      ? new Set(LAUNCH_OVERRIDE_VARIABLES.map(variableKey))
-      : new Set<string>();
+    // A user's override would replace launch arguments or locked profile aliases.
+    const overrides = new Set<string>([
+      ...(rule.config.includes("launchArgs") ? LAUNCH_OVERRIDE_VARIABLES.map(variableKey) : []),
+      ...rule.lockedEnvAliases.map(variableKey),
+    ]);
     // The last entry for a name wins at launch, so a lock replaces every entry with that name.
     for (const variable of instance.environment ?? []) {
       const key = variableKey(variable.name);
@@ -369,16 +371,22 @@ export function makeManagedProviders(
         ],
         fill: [],
         environment: "all",
+        lockedEnvAliases: [],
       });
     } else if (pin !== undefined) {
       // A home or profile setting rewrites the provider's variable at launch, so a lock on that
-      // variable owns the setting too.
+      // variable owns the setting too, along with any sibling env aliases.
       const envConfig = LOCKED_ENV_CONFIG_FIELDS.get(driver);
+      const pinnedEnvKeys = new Set(
+        (pin.environment ?? []).map((variable) => variableKey(variable.name)),
+      );
       const envConfigLocked =
         envConfig !== undefined &&
-        (pin.environment ?? []).some((variable) =>
-          envConfig.variables.some((name) => variableKey(variable.name) === variableKey(name)),
-        );
+        envConfig.variables.some((name) => pinnedEnvKeys.has(variableKey(name)));
+      const lockedEnvAliases =
+        pin.locked && envConfigLocked
+          ? envConfig.variables.filter((name) => !pinnedEnvKeys.has(variableKey(name)))
+          : [];
       rules.set(driver, {
         pin,
         config: pin.locked
@@ -386,6 +394,7 @@ export function makeManagedProviders(
           : [],
         fill: pin.locked ? [] : pinnedFields(pin),
         environment: pin.locked ? "locked" : "fill",
+        lockedEnvAliases,
       });
     }
   }
@@ -504,6 +513,23 @@ export function makeManagedProviders(
           _tag: "Locked",
           path: `providerInstances.${instanceId}.environment.${variable.name}`,
         };
+      }
+    }
+    for (const alias of rule.lockedEnvAliases) {
+      const sent = environment.find(
+        (existing) => variableKey(existing.name) === variableKey(alias),
+      );
+      if (sent !== undefined) {
+        return {
+          _tag: "Locked",
+          path: `providerInstances.${instanceId}.environment.${alias}`,
+        };
+      }
+      const storedEntries = (stored?.environment ?? []).filter(
+        (existing) => variableKey(existing.name) === variableKey(alias),
+      );
+      if (storedEntries.length > 0) {
+        environment = [...environment, ...storedEntries];
       }
     }
     // The client never saw a launch override the lock hides, so keep the stored one.
@@ -631,7 +657,10 @@ export function makeManagedProviders(
         ...(rule.environment === "all"
           ? ["environment"]
           : rule.environment === "locked"
-            ? (rule.pin?.environment ?? []).map((variable) => `environment.${variable.name}`)
+            ? [
+                ...(rule.pin?.environment ?? []).map((variable) => `environment.${variable.name}`),
+                ...rule.lockedEnvAliases.map((alias) => `environment.${alias}`),
+              ]
             : []),
       ];
       return fields.length === 0 ? [] : [[driver, fields] as const];

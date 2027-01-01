@@ -392,10 +392,14 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
           [...(codexHome.summary?.limits?.providers?.lockedInstanceFields?.[codex] ?? [])],
           ["config.homePath", "config.shadowHomePath"],
         );
-        // OMP's profile setting rewrites OMP_PROFILE/PI_PROFILE at launch, so locking either owns it.
+        // OMP's profile setting rewrites OMP_PROFILE/PI_PROFILE at launch, so locking either owns
+        // both the setting and the sibling alias.
         const omp = ProviderDriverKind.make("omp");
         const ompId = ProviderInstanceId.make("omp");
-        for (const envName of ["OMP_PROFILE", "PI_PROFILE"] as const) {
+        for (const [envName, siblingAlias] of [
+          ["OMP_PROFILE", "PI_PROFILE"],
+          ["PI_PROFILE", "OMP_PROFILE"],
+        ] as const) {
           const ompProfileLocked = yield* ManagedPolicy.fromDocument("/test/policy.json", {
             schemaVersion: 1,
             organization: "Example Corp",
@@ -410,26 +414,46 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
               },
             },
           });
-          const ompConfig = ompProfileLocked.providers.applyLimits({
+          const effectiveOmp = ompProfileLocked.providers.applyLimits({
             ...DEFAULT_SERVER_SETTINGS,
             providerInstances: {
-              [ompId]: { driver: omp, config: { profile: "personal" } },
+              [ompId]: {
+                driver: omp,
+                config: { profile: "personal" },
+                environment: [{ name: siblingAlias, value: "personal", sensitive: false }],
+              },
             },
-          }).providerInstances[ompId]?.config;
-          assert.deepEqual(ompConfig, {});
-          assert.include(
-            ompProfileLocked.summary?.limits?.providers?.lockedInstanceFields?.[omp] ?? [],
-            "config.profile",
+          }).providerInstances[ompId];
+          assert.deepEqual(effectiveOmp?.config, {});
+          assert.deepEqual(effectiveOmp?.environment, [
+            { name: envName, value: "corp", sensitive: false },
+          ]);
+          assert.includeMembers(
+            [...(ompProfileLocked.summary?.limits?.providers?.lockedInstanceFields?.[omp] ?? [])],
+            ["config.profile", `environment.${envName}`, `environment.${siblingAlias}`],
           );
-          const rejected = ompProfileLocked.providers.vetWrite(DEFAULT_SERVER_SETTINGS, {
+          const rejectedConfig = ompProfileLocked.providers.vetWrite(DEFAULT_SERVER_SETTINGS, {
             ...DEFAULT_SERVER_SETTINGS,
             providerInstances: {
               [ompId]: { driver: omp, config: { profile: "personal" } },
             },
           });
-          assert.deepEqual(rejected, {
+          assert.deepEqual(rejectedConfig, {
             _tag: "Locked",
             path: `providerInstances.${ompId}.config.profile`,
+          });
+          const rejectedAlias = ompProfileLocked.providers.vetWrite(DEFAULT_SERVER_SETTINGS, {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [ompId]: {
+                driver: omp,
+                environment: [{ name: siblingAlias, value: "personal", sensitive: false }],
+              },
+            },
+          });
+          assert.deepEqual(rejectedAlias, {
+            _tag: "Locked",
+            path: `providerInstances.${ompId}.environment.${siblingAlias}`,
           });
         }
         // A server URL makes OpenCode skip the local launch a pin sets, so the pin owns it too.

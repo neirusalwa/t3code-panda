@@ -48,7 +48,15 @@ export const ompInstanceEnvironment = Effect.fn("Omp.instanceEnvironment")(funct
   hostEnvironment?: NodeJS.ProcessEnv,
 ) {
   // Ambient API/OAuth keys inherited from the host would override OMP's saved logins.
-  const baseEnv = stripAmbientOmpCredentials(hostEnvironment ?? (yield* HostProcess.Environment));
+  let baseEnv = stripAmbientOmpCredentials(hostEnvironment ?? (yield* HostProcess.Environment));
+  const configuresProfile = (environment ?? []).some((variable) =>
+    OMP_PROFILE_ENV.test(variable.name),
+  );
+  if (configuresProfile) {
+    baseEnv = Object.fromEntries(
+      Object.entries(baseEnv).filter(([name]) => !OMP_PROFILE_ENV.test(name)),
+    );
+  }
   return yield* mergeProviderInstanceEnvironment(environment, baseEnv);
 });
 
@@ -312,8 +320,10 @@ export function buildOmpRpcLaunch(input: {
   const smol = input.settings.smolModel.trim();
   const slow = input.settings.slowModel.trim();
   const plan = input.settings.planModel.trim();
-  const baseLaunchArgs =
-    input.disableTools === true ? withoutToolSelectionArgs(input.launchArgs) : input.launchArgs;
+  const toolsDisabled = input.disableTools === true || input.launchArgs.includes("--no-tools");
+  const baseLaunchArgs = toolsDisabled
+    ? withoutToolSelectionArgs(input.launchArgs)
+    : input.launchArgs;
 
   const args: string[] = ["--mode", "rpc-ui", "--no-title"];
   if (profile !== undefined) args.push(`--profile=${profile}`);
@@ -340,7 +350,7 @@ export function buildOmpRpcLaunch(input: {
 
   args.push(...baseLaunchArgs);
 
-  if (input.disableTools === true) {
+  if (toolsDisabled) {
     args.push("--no-tools");
   } else if (input.mcpPluginDir !== undefined) {
     args.push("--plugin-dir", input.mcpPluginDir);
