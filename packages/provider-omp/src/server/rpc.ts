@@ -234,10 +234,6 @@ interface ChunkAssembly {
   readonly buffers: Array<Buffer>;
 }
 
-/**
- * Reassembles protocol-v2 `rpc_chunk` frames into logical JSON objects while validating
- * sequence integrity and enforcing the 64 MiB reassembly cap.
- */
 export function makeOmpFrameAssembler(maxReassembledBytes = MAX_OMP_REASSEMBLED_FRAME_BYTES) {
   let active: ChunkAssembly | null = null;
   let effectiveLimit = maxReassembledBytes;
@@ -417,7 +413,7 @@ export const makeOmpRpcConnection = Effect.fnUntraced(function* (options: OmpRpc
       signalProcessGroup(Number(child.pid), 0);
       return false;
     } catch (cause) {
-      return (cause as NodeJS.ErrnoException | undefined)?.code === "ESRCH";
+      return Predicate.isObject(cause) && cause["code"] === "ESRCH";
     }
   };
 

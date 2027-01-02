@@ -94,11 +94,7 @@ function makeDefaultVibeAcpRuntime(
   );
 }
 
-/**
- * Wraps the ACP runtime to refresh Vibe's `_account/read` usage limits when a
- * session opens and after each prompt settles. Skipped when `onUsageLimits` is
- * omitted so contract and replay tests see no extra RPC traffic.
- */
+// Skipped when onUsageLimits is omitted so contract and replay tests see no extra RPC traffic.
 const withVibeAccountUsageRefresh = Effect.fn("VibeAdapter.withVibeAccountUsageRefresh")(function* (
   runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
   onUsageLimits: ManagedServerProvider["applyUsageLimits"],

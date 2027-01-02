@@ -98,24 +98,26 @@ function parseIsoDateTime(value: string | undefined): DateTime.Utc | undefined {
   return Option.getOrUndefined(DateTime.make(value));
 }
 
+function parseRawPlan(
+  raw: typeof RawVibePlan.Type | null | undefined,
+): VibeAccountPlan | undefined {
+  if (raw == null) return undefined;
+  const kind = nonEmptyString(raw.kind);
+  const name = nonEmptyString(raw.name);
+  const title = nonEmptyString(raw.title);
+  return {
+    ...(kind === undefined ? {} : { kind }),
+    ...(name === undefined ? {} : { name }),
+    ...(title === undefined ? {} : { title }),
+  };
+}
+
 export function parseVibeAccountView(raw: unknown): VibeAccountView | undefined {
   const decoded = decodeRawVibeAccountView(raw);
   if (Option.isNone(decoded)) return undefined;
   const value = decoded.value;
   const status = nonEmptyString(value.status);
-  const plan =
-    value.plan == null
-      ? undefined
-      : (() => {
-          const kind = nonEmptyString(value.plan.kind);
-          const name = nonEmptyString(value.plan.name);
-          const title = nonEmptyString(value.plan.title);
-          return {
-            ...(kind === undefined ? {} : { kind }),
-            ...(name === undefined ? {} : { name }),
-            ...(title === undefined ? {} : { title }),
-          };
-        })();
+  const plan = parseRawPlan(value.plan);
   const budget = parseRawBudget(value.budget);
   return {
     ...(status === undefined ? {} : { status }),
@@ -191,7 +193,6 @@ function buildAdditionalWindow(
   };
 }
 
-/** Projects Vibe's `_account/read` `AccountView` into T3's usage-limits windows. */
 export function vibeUsageLimits(
   account: unknown,
   checkedAt: string,

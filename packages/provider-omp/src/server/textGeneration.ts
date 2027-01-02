@@ -139,12 +139,7 @@ export const makeOmpTextGeneration = Effect.fn("makeOmpTextGeneration")(function
         return yield* new TextGenerationError({ operation, detail: turnError });
       }
       const data = yield* connection.request({ type: "get_last_assistant_text" });
-      const text =
-        typeof data === "object" &&
-        data !== null &&
-        typeof (data as { text?: unknown }).text === "string"
-          ? (data as { text: string }).text.trim()
-          : "";
+      const text = ompRecordString(data, "text")?.trim() ?? "";
       if (!text) {
         return yield* new TextGenerationError({
           operation,

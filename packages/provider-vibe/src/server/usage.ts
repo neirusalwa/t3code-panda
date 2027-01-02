@@ -54,10 +54,6 @@ function nonEmptyTrimmed(value: string | null | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/**
- * Parses a Vibe session `meta.json` object (`token_usage` in Vibe 3.x or legacy
- * `stats` in Vibe 2.x) into a normalized T3 `UsageRecord`.
- */
 export function parseVibeSessionMeta(
   raw: unknown,
   fallbackTimestampMs?: number,
@@ -122,7 +118,6 @@ export function parseVibeSessionMeta(
   ];
 }
 
-/** Resolves Vibe's home directory (`VIBE_HOME`, else `<home>/.vibe`). */
 export function resolveVibeHome(
   environment: NodeJS.ProcessEnv,
   hostHome: string,

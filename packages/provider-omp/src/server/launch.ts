@@ -372,10 +372,6 @@ export function buildOmpRpcLaunch(input: {
 
 const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-/**
- * Stages a session-scoped OMP portable plugin directory exposing T3's authenticated HTTP MCP
- * endpoint without modifying any project files. Automatically removed when the session scope closes.
- */
 export const materializeOmpMcpPluginDir = Effect.fn("materializeOmpMcpPluginDir")(function* (
   cacheDir: string,
   mcpSession: McpProviderSessionConfig,

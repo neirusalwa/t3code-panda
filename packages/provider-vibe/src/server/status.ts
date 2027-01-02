@@ -137,11 +137,6 @@ function buildVibeModelCapabilities(
   });
 }
 
-/**
- * Converts a passive `vibe-app-server` `config/read` result into T3
- * `ServerProviderModel` entries, omitting plan-locked (`requires != null`)
- * models that Vibe ACP refuses at runtime.
- */
 export function parseVibeAppServerConfig(raw: unknown): ParsedVibeAppServerConfig | undefined {
   const decoded = decodeVibeConfigReadResult(raw);
   if (Option.isNone(decoded)) return undefined;
@@ -161,6 +156,7 @@ export function parseVibeAppServerConfig(raw: unknown): ParsedVibeAppServerConfi
   const seen = new Set<string>();
 
   for (const entry of candidates) {
+    // Vibe ACP refuses plan-locked models (requires != null) at runtime.
     if (entry.requires != null) continue;
     const slug = (entry.alias ?? entry.name).trim();
     if (slug.length === 0 || seen.has(slug)) continue;
@@ -261,10 +257,6 @@ function jsonRpcFrame(payload: unknown): Uint8Array {
   return textEncoder.encode(`${JSON.stringify(payload)}\n`);
 }
 
-/**
- * Passively reads `config/read` from `vibe-app-server` over newline-delimited
- * JSON-RPC without creating a session or starting any MCP server.
- */
 export const probeVibeAppServerConfig = Effect.fn("VibeProvider.probeVibeAppServerConfig")(
   function* (settings: VibeSettings, environment: NodeJS.ProcessEnv) {
     const command = settings.appServerBinaryPath || "vibe-app-server";

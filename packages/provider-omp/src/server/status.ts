@@ -306,33 +306,19 @@ export const buildInitialOmpProviderSnapshot = Effect.fn(
   "OmpProviderStatus.buildInitialOmpProviderSnapshot",
 )(function* (ompSettings: OmpSettings): Effect.fn.Return<ServerProviderDraft> {
   const checkedAt = yield* Effect.map(DateTime.now, DateTime.formatIso);
-  const models = ompModelsFromSettings(ompSettings.customModels);
-  if (!ompSettings.enabled) {
-    return buildServerProvider({
-      presentation: OMP_PRESENTATION,
-      enabled: false,
-      checkedAt,
-      models,
-      probe: {
-        installed: false,
-        version: null,
-        status: "warning",
-        auth: { status: "unknown" },
-        message: "OMP is disabled in T3 Code settings.",
-      },
-    });
-  }
   return buildServerProvider({
     presentation: OMP_PRESENTATION,
-    enabled: true,
+    enabled: ompSettings.enabled,
     checkedAt,
-    models,
+    models: ompModelsFromSettings(ompSettings.customModels),
     probe: {
       installed: false,
       version: null,
       status: "warning",
       auth: { status: "unknown" },
-      message: "Checking OMP CLI availability...",
+      message: ompSettings.enabled
+        ? "Checking OMP CLI availability..."
+        : "OMP is disabled in T3 Code settings.",
     },
   });
 });

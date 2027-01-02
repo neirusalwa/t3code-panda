@@ -16,10 +16,9 @@ export function parseOmpCompactCommand(text: string): OmpCompactCommand | null {
   if (trimmed === "/compact") return {};
   if (!trimmed.startsWith("/compact")) return null;
   const rest = trimmed.slice("/compact".length);
-  if (rest.length === 0) return {};
   if (!/^\s/.test(rest)) return null;
   const customInstructions = rest.trim();
-  return customInstructions.length === 0 ? {} : { customInstructions };
+  return { customInstructions };
 }
 
 export function withOmpBuiltinSlashCommands(
@@ -53,10 +52,6 @@ function subcommandHint(command: unknown): string | undefined {
   return names.length === 0 ? undefined : `<${names.join("|")}>`;
 }
 
-/**
- * Parses OMP's `available_commands_update` array or `get_available_commands` response payload
- * into T3 slash commands (preserving hints and subcommand hints) and skills.
- */
 export function parseOmpDiscoveredCommands(input: unknown): OmpDiscoveredCommands {
   const commands = Array.isArray(input) ? input : recordField(input, "commands");
   if (!Array.isArray(commands)) return { slashCommands: [], skills: [] };

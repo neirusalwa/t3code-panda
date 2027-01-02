@@ -639,7 +639,6 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
         terminate: Effect.sync(stopper.beginTeardown).pipe(Effect.andThen(rawConnection.terminate)),
       };
 
-      // Negotiate v2 framing and opt into subagent progress + structured ask dialogs once ready arrives.
       yield* connection.awaitReady(5_000).pipe(
         Effect.flatMap((ready) => {
           if (ready === undefined) return Effect.void;
@@ -1200,7 +1199,6 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           },
         });
 
-        // Project OMP `task` tool calls (including agent:// subagent handles) into subagent cards.
         if (toolName === "task") {
           const details = recordField(resultRecord, "details");
           const tasks = recordField(args, "tasks");
@@ -2221,32 +2219,41 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
         }
       });
 
-      // Pump OMP stdout events into T3's adapter event stream.
+      const finalizeDisconnectedStream = Effect.fnUntraced(function* (
+        message: string,
+        cause?: Cause.Cause<unknown>,
+      ) {
+        const state = threadState;
+        if (state?.activeTurn != null) {
+          if (state.activeTurn.failure === null && !state.activeTurn.interrupted) {
+            state.activeTurn.failure = makeProviderFailure({
+              message,
+              class: "transport_error",
+              code: "process_exited",
+              retryable: true,
+              ...(cause === undefined ? {} : { cause }),
+            });
+          }
+          yield* finalizeTurn(state, {
+            readStats: false,
+            threadDisposition: "broken",
+            sendWireCancel: false,
+          });
+          return;
+        }
+        yield* cancelPendingPrompts(yield* DateTime.now, false);
+      });
+
       yield* Stream.fromQueue(connection.events).pipe(
         Stream.runForEach((event) => sessionEventPermit.withPermits(1)(handleEvent(event))),
         Effect.matchCauseEffect({
           onFailure: (cause) =>
             sessionEventPermit.withPermits(1)(
               Effect.gen(function* () {
-                const state = threadState;
-                if (state?.activeTurn !== null && state?.activeTurn !== undefined) {
-                  if (state.activeTurn.failure === null && !state.activeTurn.interrupted) {
-                    state.activeTurn.failure = makeProviderFailure({
-                      message: "OMP process exited unexpectedly during the active turn.",
-                      class: "transport_error",
-                      code: "process_exited",
-                      retryable: true,
-                      cause,
-                    });
-                  }
-                  yield* finalizeTurn(state, {
-                    readStats: false,
-                    threadDisposition: "broken",
-                    sendWireCancel: false,
-                  });
-                } else {
-                  yield* cancelPendingPrompts(yield* DateTime.now, false);
-                }
+                yield* finalizeDisconnectedStream(
+                  "OMP process exited unexpectedly during the active turn.",
+                  cause,
+                );
                 if (closed || stopRequested) {
                   yield* updateProviderSession("stopped", null);
                   yield* Queue.end(events);
@@ -2266,24 +2273,7 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           onSuccess: () =>
             sessionEventPermit.withPermits(1)(
               Effect.gen(function* () {
-                const state = threadState;
-                if (state?.activeTurn !== null && state?.activeTurn !== undefined) {
-                  if (state.activeTurn.failure === null && !state.activeTurn.interrupted) {
-                    state.activeTurn.failure = makeProviderFailure({
-                      message: "OMP session closed before completing the turn.",
-                      class: "transport_error",
-                      code: "process_exited",
-                      retryable: true,
-                    });
-                  }
-                  yield* finalizeTurn(state, {
-                    readStats: false,
-                    threadDisposition: "broken",
-                    sendWireCancel: false,
-                  });
-                } else {
-                  yield* cancelPendingPrompts(yield* DateTime.now, false);
-                }
+                yield* finalizeDisconnectedStream("OMP session closed before completing the turn.");
                 yield* updateProviderSession("stopped", null);
                 yield* Queue.end(events);
               }),
@@ -2470,11 +2460,7 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           }
           currentState = yield* connection.request({ type: "get_state" }, OMP_SESSION_TIMEOUT_MS);
           syncModelMetadataFromState(currentState);
-        } else if (
-          existingNativeId !== undefined &&
-          existingNativeId !== null &&
-          existingNativeId !== currentNativeId
-        ) {
+        } else if (existingNativeId != null && existingNativeId !== currentNativeId) {
           const isPath =
             existingNativeId.includes("/") ||
             existingNativeId.includes("\\") ||
@@ -2550,61 +2536,6 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           providerThread,
         });
         return providerThread;
-      });
-
-      const readSnapshotForThread = Effect.fn("OmpAdapter.readSnapshotForThread")(function* (
-        providerThread: OrchestrationV2ProviderThread,
-      ): Effect.fn.Return<
-        ProviderAdapter.ProviderAdapterThreadSnapshot,
-        ProviderAdapter.ProviderAdapterReadThreadSnapshotError
-      > {
-        const data = yield* connection
-          .request({ type: "get_messages" }, OMP_REQUEST_TIMEOUT_MS)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
-                  driver: OMP_PROVIDER,
-                  providerThreadId: providerThread.id,
-                  cause,
-                }),
-            ),
-          );
-        const rawMessages = recordField(data, "messages");
-        const messages: Array<OrchestrationV2ConversationMessage> = [];
-        const fallbackNow = yield* DateTime.now;
-        if (Array.isArray(rawMessages)) {
-          for (const [index, entry] of rawMessages.entries()) {
-            const role = recordString(entry, "role");
-            if (role !== "user" && role !== "assistant") continue;
-            const text = contentText(recordField(entry, "content"));
-            const ts = recordNumber(entry, "timestamp");
-            const createdAt =
-              ts !== undefined && Number.isFinite(ts) ? DateTime.makeUnsafe(ts) : fallbackNow;
-            messages.push({
-              id: idAllocator.derive.messageFromProviderItem({
-                driver: OMP_PROVIDER,
-                nativeItemId: `snapshot:${providerThread.id}:${index}`,
-              }),
-              threadId: providerThread.appThreadId ?? input.threadId,
-              runId: null,
-              nodeId: null,
-              role,
-              text,
-              attachments: [],
-              streaming: false,
-              createdBy: role === "user" ? "user" : "agent",
-              creationSource: "provider",
-              createdAt,
-              updatedAt: createdAt,
-            });
-          }
-        }
-        return {
-          providerThread,
-          messages,
-          runtimeRequests: Array.from(pendingPrompts.values()).map((p) => p.runtimeRequest),
-        };
       });
 
       return {
@@ -2999,7 +2930,54 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           },
         ),
         readThreadSnapshot: Effect.fn("OmpAdapter.readThreadSnapshot")(function* (snapshotInput) {
-          return yield* readSnapshotForThread(snapshotInput.providerThread);
+          const { providerThread } = snapshotInput;
+          const data = yield* connection
+            .request({ type: "get_messages" }, OMP_REQUEST_TIMEOUT_MS)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
+                    driver: OMP_PROVIDER,
+                    providerThreadId: providerThread.id,
+                    cause,
+                  }),
+              ),
+            );
+          const rawMessages = recordField(data, "messages");
+          const messages: Array<OrchestrationV2ConversationMessage> = [];
+          const fallbackNow = yield* DateTime.now;
+          if (Array.isArray(rawMessages)) {
+            for (const [index, entry] of rawMessages.entries()) {
+              const role = recordString(entry, "role");
+              if (role !== "user" && role !== "assistant") continue;
+              const text = contentText(recordField(entry, "content"));
+              const ts = recordNumber(entry, "timestamp");
+              const createdAt =
+                ts !== undefined && Number.isFinite(ts) ? DateTime.makeUnsafe(ts) : fallbackNow;
+              messages.push({
+                id: idAllocator.derive.messageFromProviderItem({
+                  driver: OMP_PROVIDER,
+                  nativeItemId: `snapshot:${providerThread.id}:${index}`,
+                }),
+                threadId: providerThread.appThreadId ?? input.threadId,
+                runId: null,
+                nodeId: null,
+                role,
+                text,
+                attachments: [],
+                streaming: false,
+                createdBy: role === "user" ? "user" : "agent",
+                creationSource: "provider",
+                createdAt,
+                updatedAt: createdAt,
+              });
+            }
+          }
+          return {
+            providerThread,
+            messages,
+            runtimeRequests: Array.from(pendingPrompts.values()).map((p) => p.runtimeRequest),
+          };
         }),
         forkThread: Effect.fn("OmpAdapter.forkThread")(function* (forkInput) {
           if (forkInput.providerTurnId !== undefined) {

@@ -208,10 +208,6 @@ function scopedWindowId(input: {
     .join(":");
 }
 
-/**
- * Pure parser converting `omp usage --json` output into T3 `ServerProviderUsageLimits`
- * so Stencil and any other subscription provider authenticated in the profile render quota bars.
- */
 export function parseOmpUsageJson(
   input: string | unknown,
   fallbackCheckedAt: string,
@@ -315,10 +311,6 @@ export function parseOmpUsageJson(
   return { usageLimits, ...(auth === undefined ? {} : { auth }) };
 }
 
-/**
- * Passively probes subscription quota bars via `omp [--profile <p>] usage --json`.
- * Never launches an LLM session or modifies auth state.
- */
 export const probeOmpUsageLimits = Effect.fn("probeOmpUsageLimits")(function* (
   settings: Pick<OmpSettings, "binaryPath" | "profile">,
   environment?: NodeJS.ProcessEnv,
@@ -377,8 +369,7 @@ export const probeOmpUsageLimits = Effect.fn("probeOmpUsageLimits")(function* (
     };
   }
 
-  const parsed = parseOmpUsageJson(output.stdout, checkedAt);
-  return parsed;
+  return parseOmpUsageJson(output.stdout, checkedAt);
 });
 
 export const probeOmpUsageLimitsWithAccess = (

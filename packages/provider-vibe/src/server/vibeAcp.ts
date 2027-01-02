@@ -100,14 +100,12 @@ const VIBE_POLICY_TO_RUNTIME_MODE: Readonly<Record<string, RuntimeMode>> = {
   "auto-approve": "full-access",
 };
 
-/** Maps T3's runtime mode onto Vibe's native approval policy session mode. */
 export function vibeSessionModeForPolicy(
   policy: Pick<ProviderAdapterRuntimePolicy, "runtimeMode">,
 ): string {
   return RUNTIME_MODE_TO_VIBE_POLICY[policy.runtimeMode];
 }
 
-/** Maps a Vibe approval policy session mode ID back to T3's runtime mode ceiling. */
 export function vibeRuntimeModeForSessionMode(modeId: string): RuntimeMode | undefined {
   return VIBE_POLICY_TO_RUNTIME_MODE[modeId.trim()];
 }
@@ -137,15 +135,11 @@ function trimmedOrNull(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-/**
- * Projects Vibe subagent tool calls (`kind: "think"` with subagent metadata or
- * output) into T3 subagent lifecycle cards, ignoring Vibe checkpoint frames
- * which also use `kind: "think"` with `checkpoint_kind`.
- */
 export function extractVibeSubagentUpdate(
   toolCall: AcpToolCallState,
 ): AcpAdapterSubagentUpdate | undefined {
   const meta = Option.getOrUndefined(decodeVibeSubagentMeta(toolCall.data.meta));
+  // Vibe checkpoint frames also use kind: "think" with checkpoint_kind.
   if (meta?.checkpoint_kind !== undefined) return undefined;
 
   const rawInput = Option.getOrUndefined(decodeVibeSubagentPayload(toolCall.data.rawInput));
@@ -190,10 +184,6 @@ export function extractVibeSubagentUpdate(
   };
 }
 
-/**
- * Reads Vibe's `_account/read` extension method for an active session and pushes
- * updated allowance windows onto the provider snapshot. Errors stay non-fatal.
- */
 export const refreshVibeAccountUsageLimits = Effect.fn("VibeAcp.refreshAccountUsageLimits")(
   function* (input: {
     readonly runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "request">;

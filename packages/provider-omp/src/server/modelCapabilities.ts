@@ -54,10 +54,6 @@ export const EMPTY_OMP_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabi
 
 export const OMP_STANDARD_SERVICE_TIER = "default";
 
-/**
- * Projects OMP's model metadata (`thinking.efforts`, `serviceTiers`) into T3's
- * `ModelCapabilities` option descriptors without advertising unsupported levels.
- */
 export function ompModelCapabilities(
   model: unknown,
   defaultThinkingLevel: unknown,
