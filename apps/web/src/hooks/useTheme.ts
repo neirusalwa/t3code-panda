@@ -282,8 +282,23 @@ function resolveBrowserChromeSurface(): HTMLElement {
   );
 }
 
+export function hasActiveNativeMaterial(): boolean {
+  if (typeof document === "undefined") return false;
+  const material = document.documentElement.dataset.nativeMaterial;
+  return Boolean(material && material !== "none");
+}
+
 export function syncBrowserChromeTheme() {
   if (typeof document === "undefined" || typeof getComputedStyle === "undefined") return;
+  const hasNativeMaterial = hasActiveNativeMaterial();
+  if (!hasNativeMaterial) {
+    if (document.documentElement.style.backgroundColor === "transparent") {
+      document.documentElement.style.backgroundColor = "";
+    }
+    if (document.body.style.backgroundColor === "transparent") {
+      document.body.style.backgroundColor = "";
+    }
+  }
   const rootStyles = getComputedStyle(document.documentElement);
   const themeChromeColor = document.documentElement.dataset.themeId
     ? normalizeThemeColor(rootStyles.getPropertyValue("--app-chrome-background"))
@@ -293,10 +308,17 @@ export function syncBrowserChromeTheme() {
   );
   const fallbackColor = normalizeThemeColor(getComputedStyle(document.body).backgroundColor);
   const backgroundColor = themeChromeColor ?? surfaceColor ?? fallbackColor;
-  if (!backgroundColor) return;
 
-  document.documentElement.style.backgroundColor = backgroundColor;
-  document.body.style.backgroundColor = backgroundColor;
+  if (hasNativeMaterial) {
+    document.documentElement.style.backgroundColor = "transparent";
+    document.body.style.backgroundColor = "transparent";
+  } else {
+    if (!backgroundColor) return;
+    document.documentElement.style.backgroundColor = backgroundColor;
+    document.body.style.backgroundColor = backgroundColor;
+  }
+
+  if (!backgroundColor) return;
   const themeColorMetas = document.querySelectorAll<HTMLMetaElement>(
     `meta[name="${THEME_COLOR_META_NAME}"]`,
   );

@@ -38,6 +38,7 @@ function runBootScript(options: {
   storage?: Record<string, string>;
   storageThrows?: boolean;
   prefersDark: boolean;
+  nativeMaterial?: string;
 }): BootResult {
   const classes = new Set<string>();
   const bootVariables: Record<string, string> = {};
@@ -48,7 +49,9 @@ function runBootScript(options: {
     },
   };
   const documentElement = {
-    dataset: {} as Record<string, string | undefined>,
+    dataset: (options.nativeMaterial !== undefined
+      ? { nativeMaterial: options.nativeMaterial }
+      : {}) as Record<string, string | undefined>,
     classList: {
       add: (name: string) => void classes.add(name),
       remove: (name: string) => void classes.delete(name),
@@ -221,5 +224,31 @@ describe("index.html boot script", () => {
         expect(boot.metaContent).toBe(colors!.chrome);
       }
     }
+  });
+
+  it("keeps the root background transparent during boot when a native window material is active", () => {
+    const micaBoot = runBootScript({
+      storage: { [THEME_STORAGE_KEY]: "dark" },
+      prefersDark: true,
+      nativeMaterial: "mica",
+    });
+    expect(micaBoot.backgroundColor).toBe("transparent");
+    expect(micaBoot.metaContent).toBe("#000000");
+
+    const fallbackBoot = runBootScript({
+      storageThrows: true,
+      prefersDark: false,
+      nativeMaterial: "liquid-glass",
+    });
+    expect(fallbackBoot.backgroundColor).toBe("transparent");
+    expect(fallbackBoot.metaContent).toBe("#ffffff");
+
+    const disabledBoot = runBootScript({
+      storage: { [THEME_STORAGE_KEY]: "dark" },
+      prefersDark: true,
+      nativeMaterial: "none",
+    });
+    expect(disabledBoot.backgroundColor).toBe("#000000");
+    expect(disabledBoot.metaContent).toBe("#000000");
   });
 });

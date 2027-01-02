@@ -14,6 +14,7 @@ import { usePeerLinkHosts } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useHiddenSettingsState } from "./useHiddenSettings";
+import { useWindowMaterial } from "../../hooks/useWindowMaterial";
 import { isWslSettingsRowVisible } from "./ConnectionsSettings.logic";
 import { isProviderSettingsEnvironmentAvailable } from "@t3tools/client-runtime/provider-instance-settings";
 import {
@@ -93,6 +94,7 @@ export function useAvailableSettingsSearchItems() {
   const cloudPublicConfig = hasCloudPublicConfig() === true;
   const wslSettingsRowVisible =
     isWslSettingsRowVisible({ state: desktopWsl.data, error: desktopWsl.error }) === true;
+  const { supported: hasWindowMaterial } = useWindowMaterial();
 
   return filterAvailableSettingsSearchItems({
     localEnvironmentDisabled,
@@ -112,5 +114,6 @@ export function useAvailableSettingsSearchItems() {
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
+    hasWindowMaterial,
   });
 }

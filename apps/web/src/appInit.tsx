@@ -60,6 +60,7 @@ import {
   subscribeClientSettings,
 } from "./hooks/useSettings";
 import { syncBrowserChromeTheme } from "./hooks/useTheme";
+import { startWindowMaterialSync } from "./hooks/useWindowMaterial";
 import { startThreadVisitedMigration } from "./hooks/useThreadVisitedMigration";
 import { installDesktopPasteAsText } from "./lib/desktopPasteAsText";
 import { syncDocumentPinchZoomAttribute } from "./lib/pinchZoom";
@@ -348,6 +349,7 @@ export function startAppServices(): AppRouter {
   startClientErrorReporting();
   startEnvironmentThemeRepaint();
   startThemeBackground();
+  startWindowMaterialSync();
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();

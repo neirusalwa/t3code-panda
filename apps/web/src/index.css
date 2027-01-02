@@ -2056,6 +2056,69 @@ body {
   background-size: var(--surface-grain-size);
 }
 
+/* Native OS window materials (Windows 11 Mica/Tabbed/Acrylic, macOS Vibrancy/Liquid Glass).
+   The OS compositor draws the backdrop behind a transparent Chromium root, so omit CSS
+   backdrop-filter approximations and SVG noise overlays, keep the scrolling workspace canvas
+   opaque on Chromium's fast path, and keep the mobile sheet opaque when narrowed. */
+html[data-native-material]:not([data-native-material="none"]) {
+  background-color: transparent !important;
+  background-image: none !important;
+  --surface-grain: none;
+
+  & body {
+    background-color: transparent !important;
+    background-image: none !important;
+  }
+
+  & [data-slot="sidebar"]:not([data-mobile="true"]) [data-slot="sidebar-container"] {
+    border-right-width: 0;
+  }
+
+  & [data-slot="sidebar-inset"] {
+    background-color: var(--background);
+  }
+
+  & [data-slot="sidebar"][data-side="left"][data-state="expanded"] ~ [data-slot="sidebar-inset"] {
+    @media (min-width: 640px) {
+      border-left: 1px solid var(--sidebar-border);
+    }
+  }
+}
+
+html[data-native-material]:not([data-native-material="none"]):not([data-theme-id]),
+html[data-native-material]:not([data-native-material="none"])[data-theme-id=""] {
+  --sidebar-border: rgb(0 0 0 / 8%);
+
+  @variant dark {
+    --sidebar-border: rgb(255 255 255 / 8%);
+  }
+
+  & [data-slot="sidebar"]:not([data-mobile="true"]) [data-app-sidebar] {
+    --sidebar: transparent;
+    --sidebar-stage-fade: transparent;
+    --sidebar-control-surface: rgb(0 0 0 / 4.5%);
+    --sidebar-row-hover: rgb(0 0 0 / 4.5%);
+    --sidebar-row-active: rgb(0 0 0 / 8%);
+    --sidebar-row-selected: rgb(0 0 0 / 6.5%);
+    --sidebar-border: rgb(0 0 0 / 8%);
+
+    @variant dark {
+      --sidebar-control-surface: rgb(255 255 255 / 6%);
+      --sidebar-row-hover: rgb(255 255 255 / 6%);
+      --sidebar-row-active: rgb(255 255 255 / 11%);
+      --sidebar-row-selected: rgb(255 255 255 / 8.5%);
+      --sidebar-border: rgb(255 255 255 / 8%);
+    }
+  }
+}
+
+html[data-native-material]:not([data-native-material="none"])[data-theme-id]:not([data-theme-id=""])
+  [data-slot="sidebar"]:not([data-mobile="true"])
+  [data-app-sidebar] {
+  --sidebar: color-mix(in srgb, var(--app-theme-chrome) 36%, transparent);
+  --sidebar-stage-fade: transparent;
+}
+
 pre,
 code {
   font-family: var(--font-mono);

@@ -149,6 +149,10 @@
             meta.setAttribute("content", color);
           }
         };
+        const hasNativeMaterial = () => {
+          const m = document.documentElement.dataset.nativeMaterial;
+          return Boolean(m && m !== "none");
+        };
 
         // The runtime decodes the same literal CSS formats into OKLCH. Keep
         // contextual colors out: they cannot be resolved from stored data.
@@ -370,7 +374,9 @@
               : isDark
                 ? DARK_BACKGROUND
                 : LIGHT_BACKGROUND;
-          document.documentElement.style.backgroundColor = chromeColor;
+          document.documentElement.style.backgroundColor = hasNativeMaterial()
+            ? "transparent"
+            : chromeColor;
           if (hasSelection) {
             const splashColors = customSplash ?? builtInSplash ?? fallbackSplash;
             for (const [name, value] of Object.entries(splashColors)) {
@@ -387,7 +393,9 @@
           delete document.documentElement.dataset.themeSelected;
           document.documentElement.classList.toggle("dark", prefersDark);
           const fallbackColor = prefersDark ? DARK_BACKGROUND : LIGHT_BACKGROUND;
-          document.documentElement.style.backgroundColor = fallbackColor;
+          document.documentElement.style.backgroundColor = hasNativeMaterial()
+            ? "transparent"
+            : fallbackColor;
           setThemeColor(fallbackColor);
         }
       })();
@@ -427,6 +435,12 @@
       html[data-theme-selected="true"] #boot-shell {
         background: var(--boot-background);
         color: var(--boot-foreground);
+      }
+
+      html[data-native-material]:not([data-native-material="none"]),
+      html[data-native-material]:not([data-native-material="none"]) body,
+      html[data-native-material]:not([data-native-material="none"]) #boot-shell {
+        background: transparent;
       }
 
       #boot-shell-card {

@@ -65,6 +65,7 @@ export interface SettingsSearchItem {
   readonly searchTerms?: ReadonlyArray<string | Msg>;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
+  readonly windowMaterialOnly?: boolean;
   readonly macOnly?: boolean;
   readonly nonMacOnly?: boolean;
   readonly windowsOnly?: boolean;
@@ -109,6 +110,7 @@ export interface SettingsSearchAvailability {
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
+  readonly hasWindowMaterial?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg>> = {
@@ -405,6 +407,16 @@ const SETTINGS_ROWS = [
     title: msg("Glass opacity"),
     to: "/settings/appearance",
     searchTerms: [msg("transparent transparency solid menus dialogs composer")],
+  },
+  {
+    id: "window-material",
+    title: msg("Window material"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("native background mica alt acrylic vibrancy liquid glass translucency transparency"),
+    ],
+    desktopOnly: true,
+    windowMaterialOnly: true,
   },
   {
     id: "diff-color-scheme",
@@ -2000,6 +2012,7 @@ const SETTINGS_SUBSECTIONS = {
     rows: [
       "setting-appearance-contrast",
       "setting-glass-opacity",
+      "window-material",
       "shared-panel-width",
       "chat-width",
       "html-preview-width",
@@ -2260,7 +2273,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.hiddenOnly || availability.hiddenSettingsVisible === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
-      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),
+      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
+      (!item.windowMaterialOnly || availability.hasWindowMaterial === true),
   );
 }
 

@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { useState } from "react";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
+import type { DesktopWindowMaterial } from "@t3tools/contracts/ipc";
 import {
   DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
   DEFAULT_UNIFIED_SETTINGS,
@@ -23,6 +24,7 @@ import {
 import { useCustomThemes } from "../../hooks/useCustomThemes";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
+import { useWindowMaterial } from "../../hooks/useWindowMaterial";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
@@ -93,6 +95,16 @@ const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string | Msg> = {
   bars: msg({ context: "show effort as bars" })`Bars`,
 };
 
+const WINDOW_MATERIAL_LABELS: Record<DesktopWindowMaterial, string | Msg> = {
+  auto: msg({ context: "window material option" })`Auto`,
+  mica: msg({ context: "Windows 11 window backdrop material" })`Mica`,
+  tabbed: msg({ context: "Windows 11 Mica Alt window backdrop material" })`Mica Alt`,
+  acrylic: msg({ context: "Windows 11 Acrylic window backdrop material" })`Acrylic`,
+  vibrancy: msg({ context: "macOS window vibrancy material" })`Vibrancy`,
+  "liquid-glass": msg({ context: "macOS Liquid Glass window material" })`Liquid Glass`,
+  none: msg({ context: "window material disabled" })`Off`,
+};
+
 export function AppearanceSettingsPanel() {
   const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
@@ -106,8 +118,26 @@ export function AppearanceSettingsPanel() {
     theme,
     themeHalves,
   } = useTheme();
+  const {
+    state: windowMaterialState,
+    supported: windowMaterialSupported,
+    setWindowMaterial,
+  } = useWindowMaterial();
   const gt = useGT();
   const m = useMessages();
+  const windowMaterialAutoLabel =
+    windowMaterialState !== null &&
+    windowMaterialState.preference === "auto" &&
+    windowMaterialState.active !== "none" &&
+    windowMaterialState.active !== "auto"
+      ? gt`Auto (${{ material: m(WINDOW_MATERIAL_LABELS[windowMaterialState.active]) }})`
+      : m(WINDOW_MATERIAL_LABELS.auto);
+  const windowMaterialSelectedLabel =
+    windowMaterialState === null
+      ? ""
+      : windowMaterialState.preference === "auto"
+        ? windowMaterialAutoLabel
+        : m(WINDOW_MATERIAL_LABELS[windowMaterialState.preference]);
   const customThemes = useCustomThemes();
   const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
   const settings = useScopedSettings();
@@ -270,6 +300,56 @@ export function AppearanceSettingsPanel() {
             </div>
           }
         />
+
+        {windowMaterialSupported && windowMaterialState !== null ? (
+          <SettingsRow
+            {...searchableSetting("window-material")}
+            description={gt`Blend the sidebar with your desktop wallpaper using the system's native window backdrop.`}
+            status={
+              windowMaterialState.preference !== "none" && windowMaterialState.active === "none"
+                ? gt`Currently inactive because system reduced transparency or high contrast is enabled.`
+                : null
+            }
+            resetAction={
+              windowMaterialState.preference !== "auto" ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset window material to default`}
+                  onClick={() => void setWindowMaterial("auto")}
+                />
+              ) : null
+            }
+            control={
+              <div className="w-full sm:w-44">
+                <Select
+                  value={windowMaterialState.preference}
+                  onValueChange={(value) => {
+                    const nextMaterial = windowMaterialState.supported.find(
+                      (material) => material === value,
+                    );
+                    if (nextMaterial) void setWindowMaterial(nextMaterial);
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full min-w-0"
+                    aria-label={gt`Window material`}
+                  >
+                    <SelectValue>{windowMaterialSelectedLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {windowMaterialState.supported.map((material) => (
+                      <SelectItem key={material} value={material}>
+                        {material === "auto"
+                          ? windowMaterialAutoLabel
+                          : m(WINDOW_MATERIAL_LABELS[material])}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+        ) : null}
 
         <SettingsRow
           {...searchableSetting("shared-panel-width")}

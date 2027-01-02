@@ -178,6 +178,18 @@ describe("searchSettings", () => {
       "fold-background-updates",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
+    expect(available.some((item) => item.id === "window-material")).toBe(false);
+
+    const withWindowMaterial = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: false,
+      hasProviderSettingsEnvironment: false,
+      canManageLocalBackend: false,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+      hasWindowMaterial: true,
+    });
+    expect(withWindowMaterial.some((item) => item.id === "window-material")).toBe(true);
   });
 
   it("finds keybinding commands by label, command id, and default key", () => {
