@@ -44,6 +44,7 @@ export type MacMaterialWindow = Pick<Electron.BrowserWindow, "isDestroyed" | "se
   Partial<Pick<Electron.BrowserWindow, "setVibrancy" | "getNativeWindowHandle" | "once">>;
 
 const attachedGlassViews = new WeakMap<MacMaterialWindow, AttachedGlassRecord>();
+const windowMaterialGenerations = new WeakMap<MacMaterialWindow, number>();
 
 let cachedDefaultKoffi: Promise<MacMaterialKoffi> | undefined;
 let cachedDefaultObjc: Promise<ObjcRuntime> | undefined;
@@ -206,6 +207,9 @@ export async function applyMacWindowMaterial(
 ): Promise<DesktopWindowMaterial> {
   if (window.isDestroyed()) return active;
 
+  const generation = (windowMaterialGenerations.get(window) ?? 0) + 1;
+  windowMaterialGenerations.set(window, generation);
+
   const setVibrancy = (value: "under-window" | null) => {
     if (typeof window.setVibrancy === "function") {
       window.setVibrancy(value);
@@ -241,7 +245,7 @@ export async function applyMacWindowMaterial(
   }
 
   const fallbackToVibrancy = (): DesktopWindowMaterial => {
-    if (!window.isDestroyed()) {
+    if (!window.isDestroyed() && windowMaterialGenerations.get(window) === generation) {
       window.setBackgroundColor("#00000000");
       setVibrancy("under-window");
     }
@@ -253,17 +257,25 @@ export async function applyMacWindowMaterial(
     return fallbackToVibrancy();
   }
 
-  const contentView = readContentViewHandle(window);
-  if (contentView === null) {
-    return fallbackToVibrancy();
-  }
-
   let runtime: ObjcRuntime | undefined;
   let glassView: ObjcPtr | null = null;
   let addedToSuperview = false;
 
   try {
+    // Load the Objective-C runtime before acquiring the native NSView* so no pointer is held across an await.
     runtime = await getObjcRuntime(loadKoffi);
+    if (window.isDestroyed() || windowMaterialGenerations.get(window) !== generation) {
+      return active;
+    }
+    if (attachedGlassViews.has(window)) {
+      return "liquid-glass";
+    }
+
+    const contentView = readContentViewHandle(window);
+    if (contentView === null) {
+      return fallbackToVibrancy();
+    }
+
     const glassClass = runtime.objc_getClass("NSGlassEffectView");
     if (!isValidPtr(glassClass)) {
       return fallbackToVibrancy();

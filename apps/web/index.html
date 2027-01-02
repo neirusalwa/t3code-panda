@@ -150,7 +150,16 @@
           }
         };
         const hasNativeMaterial = () => {
-          const m = document.documentElement.dataset.nativeMaterial;
+          let m = document.documentElement.dataset.nativeMaterial;
+          if (!m) {
+            try {
+              const bridgeActive = window.desktopBridge?.getWindowMaterialState?.()?.active;
+              if (bridgeActive && bridgeActive !== "none") {
+                document.documentElement.dataset.nativeMaterial = bridgeActive;
+                m = bridgeActive;
+              }
+            } catch {}
+          }
           return Boolean(m && m !== "none");
         };
 

@@ -357,6 +357,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   pickThemeFiles: () => ipcRenderer.invoke(IpcChannels.PICK_THEME_FILES_CHANNEL, undefined),
   setTheme: (theme) => ipcRenderer.invoke(IpcChannels.SET_THEME_CHANNEL, theme),
   getWindowMaterialState: () => {
+    if (latestWindowMaterialState !== null) {
+      return latestWindowMaterialState;
+    }
     const result: unknown = ipcRenderer.sendSync(IpcChannels.GET_WINDOW_MATERIAL_STATE_CHANNEL);
     if (!isDesktopWindowMaterialState(result)) {
       return null;

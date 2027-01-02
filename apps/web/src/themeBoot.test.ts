@@ -39,6 +39,7 @@ function runBootScript(options: {
   storageThrows?: boolean;
   prefersDark: boolean;
   nativeMaterial?: string;
+  bridgeActiveMaterial?: string;
 }): BootResult {
   const classes = new Set<string>();
   const bootVariables: Record<string, string> = {};
@@ -81,6 +82,17 @@ function runBootScript(options: {
       },
     },
     matchMedia: () => ({ matches: options.prefersDark }),
+    ...(options.bridgeActiveMaterial !== undefined
+      ? {
+          desktopBridge: {
+            getWindowMaterialState: () => ({
+              preference: "auto",
+              active: options.bridgeActiveMaterial,
+              supported: ["auto", "mica", "none"],
+            }),
+          },
+        }
+      : {}),
   };
 
   const fakeCss = {
@@ -250,5 +262,15 @@ describe("index.html boot script", () => {
     });
     expect(disabledBoot.backgroundColor).toBe("#000000");
     expect(disabledBoot.metaContent).toBe("#000000");
+
+    // Even if preload could not stamp documentElement before parsing <head>, the boot script
+    // reads the cached bridge state synchronously before painting any opaque background.
+    const bridgeBoot = runBootScript({
+      storage: { [THEME_STORAGE_KEY]: "dark" },
+      prefersDark: true,
+      bridgeActiveMaterial: "mica",
+    });
+    expect(bridgeBoot.backgroundColor).toBe("transparent");
+    expect(bridgeBoot.metaContent).toBe("#000000");
   });
 });

@@ -745,9 +745,9 @@ export const make = Effect.gen(function* () {
     );
 
     // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
+    // syncAllAppearance already applied the material to every live BrowserWindow including pop-outs.
     for (const popout of threadPopouts.values()) {
       if (popout.isDestroyed()) continue;
-      yield* applyMaterialToWindow(popout, effectiveActive, shouldUseDarkColors);
       yield* syncWindowTitleBarOverlay(
         popout,
         true,
@@ -889,8 +889,28 @@ export const make = Effect.gen(function* () {
         shouldUseDarkColors,
       );
       if (appliedMainActive !== currentMaterialState.active) {
-        currentMaterialState = { ...currentMaterialState, active: appliedMainActive };
+        // Reconcile both capability cache and supported list when NSGlassEffectView is unavailable.
+        cachedMacLiquidGlassAvailable = false;
+        currentMaterialState = yield* resolveFastMaterialState(persistedSettings.windowMaterial);
       }
+    } else if (environment.platform === "darwin" && cachedMacLiquidGlassAvailable) {
+      // Confirm NSGlassEffectView availability off the cold startup path when user chose another mode.
+      runFork(
+        Effect.gen(function* () {
+          const available = yield* Effect.promise(() =>
+            isMacLiquidGlassAvailable(environment.platform, cachedOsRelease),
+          );
+          if (!available) {
+            cachedMacLiquidGlassAvailable = false;
+            const latest = yield* desktopSettings.get;
+            const reconciled = yield* resolveFastMaterialState(latest.windowMaterial);
+            if (!windowMaterialStatesEqual(currentMaterialState, reconciled)) {
+              currentMaterialState = reconciled;
+              yield* pushMaterialStateToMain(reconciled);
+            }
+          }
+        }),
+      );
     }
 
     if (isWsl) WslImagePaste.trackWslImagePaste(window.webContents);

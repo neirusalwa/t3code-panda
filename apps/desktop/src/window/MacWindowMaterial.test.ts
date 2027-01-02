@@ -245,4 +245,62 @@ describe("MacWindowMaterial", () => {
       objc.calls.some((call) => call.target === objc.GLASS_VIEW && call.selector === "release"),
     );
   });
+
+  it("does not message a window closed while loading libobjc and deduplicates concurrent attachments", async () => {
+    const objc = makeFakeObjcKoffi();
+    let releaseKoffi!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseKoffi = resolve;
+    });
+    const gatedLoader = async () => {
+      await gate;
+      return objc.loadKoffi();
+    };
+
+    // 1. Window closes while libobjc is loading: zero ObjC calls and no stale handle read.
+    let destroyed = false;
+    const handle = Buffer.alloc(8);
+    handle.writeBigUInt64LE(0xaaaa0000n, 0);
+    const getNativeWindowHandle = vi.fn(() => handle);
+    const closingWindow: MacMaterialWindow = {
+      isDestroyed: () => destroyed,
+      setBackgroundColor: vi.fn(),
+      setVibrancy: vi.fn(),
+      getNativeWindowHandle,
+    };
+    const pendingClose = applyMacWindowMaterial(closingWindow, "liquid-glass", true, gatedLoader);
+    destroyed = true;
+
+    // 2. Two concurrent liquid-glass calls on a live window attach only once.
+    const { window: liveWindow, onceListeners } = makeFakeMacWindow();
+    const pendingA = applyMacWindowMaterial(liveWindow, "liquid-glass", true, gatedLoader);
+    const pendingB = applyMacWindowMaterial(liveWindow, "liquid-glass", true, gatedLoader);
+
+    // 3. A liquid-glass call superseded by none before libobjc loads must not attach.
+    const { window: cancelledWindow } = makeFakeMacWindow();
+    const pendingCancelled = applyMacWindowMaterial(
+      cancelledWindow,
+      "liquid-glass",
+      true,
+      gatedLoader,
+    );
+    assert.equal(
+      await applyMacWindowMaterial(cancelledWindow, "none", false, objc.loadKoffi),
+      "none",
+    );
+
+    releaseKoffi();
+    await Promise.all([pendingClose, pendingA, pendingB, pendingCancelled]);
+
+    assert.equal(getNativeWindowHandle.mock.calls.length, 0);
+    const addSubviewCalls = objc.calls.filter(
+      (call) => call.selector === "addSubview:positioned:relativeTo:",
+    );
+    assert.equal(addSubviewCalls.length, 1);
+
+    // Closing the live window releases the single attached glass view once.
+    onceListeners.get("closed")?.();
+    const releaseCalls = objc.calls.filter((call) => call.selector === "release");
+    assert.equal(releaseCalls.length, 1);
+  });
 });

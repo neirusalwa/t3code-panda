@@ -2120,7 +2120,7 @@ html[data-native-material]:not([data-native-material="none"])[data-theme-id=""] 
 html[data-native-material]:not([data-native-material="none"])[data-theme-id]:not([data-theme-id=""])
   [data-slot="sidebar"]:not([data-mobile="true"])
   [data-app-sidebar] {
-  --sidebar: color-mix(in srgb, var(--app-theme-chrome) 36%, transparent);
+  --sidebar: color-mix(in srgb, var(--app-theme-sidebar, var(--app-theme-chrome)) 72%, transparent);
   --sidebar-stage-fade: transparent;
 }
 
