@@ -145,9 +145,7 @@ async function getDwmapi(loadKoffi?: WindowsMaterialKoffiLoader): Promise<Dwmapi
   return cachedDefaultDwmapi;
 }
 
-function readWindowsHandle(
-  window: Pick<Electron.BrowserWindow, "getNativeWindowHandle">,
-): bigint | null {
+function readWindowsHandle(window: WindowsMaterialWindow): bigint | null {
   if (typeof window.getNativeWindowHandle !== "function") return null;
   const handle = window.getNativeWindowHandle();
   if (!Buffer.isBuffer(handle)) return null;
@@ -249,7 +247,7 @@ export async function applyWindowsWindowMaterial(
     return;
   }
 
-  const hwnd = readWindowsHandle(window as Pick<Electron.BrowserWindow, "getNativeWindowHandle">);
+  const hwnd = readWindowsHandle(window);
   if (hwnd === null) return;
 
   try {

@@ -128,6 +128,46 @@ function readContentViewHandle(window: MacMaterialWindow): bigint | null {
   return ptr === 0n ? null : ptr;
 }
 
+function prepareTransparentNsWindow(
+  runtime: ObjcRuntime,
+  selRespondsToSelector: ObjcPtr,
+  contentView: ObjcPtr,
+): { readonly nsWindow: ObjcPtr | null; readonly opaqueCleared: boolean } {
+  const selWindow = selectorIfResponds(runtime, selRespondsToSelector, contentView, "window");
+  if (selWindow === null) return { nsWindow: null, opaqueCleared: false };
+  const nsWindow = runtime.msgSendPtr0(contentView, selWindow);
+  if (!isValidPtr(nsWindow)) return { nsWindow: null, opaqueCleared: false };
+
+  let opaqueCleared = false;
+  const selSetOpaque = selectorIfResponds(runtime, selRespondsToSelector, nsWindow, "setOpaque:");
+  if (selSetOpaque !== null) {
+    runtime.msgSendVoid1Bool(nsWindow, selSetOpaque, false);
+    opaqueCleared = true;
+  }
+
+  const selSetBackgroundColor = selectorIfResponds(
+    runtime,
+    selRespondsToSelector,
+    nsWindow,
+    "setBackgroundColor:",
+  );
+  if (selSetBackgroundColor === null) return { nsWindow, opaqueCleared };
+  const nsColorClass = runtime.objc_getClass("NSColor");
+  if (!isValidPtr(nsColorClass)) return { nsWindow, opaqueCleared };
+  const selClearColor = selectorIfResponds(
+    runtime,
+    selRespondsToSelector,
+    nsColorClass,
+    "clearColor",
+  );
+  if (selClearColor === null) return { nsWindow, opaqueCleared };
+  const clearColor = runtime.msgSendPtr0(nsColorClass, selClearColor);
+  if (isValidPtr(clearColor)) {
+    runtime.msgSendVoid1Ptr(nsWindow, selSetBackgroundColor, clearColor);
+  }
+  return { nsWindow, opaqueCleared };
+}
+
 function detachGlassView(window: MacMaterialWindow, restoreOpaque: boolean): void {
   const record = attachedGlassViews.get(window);
   if (record === undefined) return;
@@ -145,12 +185,7 @@ function detachGlassView(window: MacMaterialWindow, restoreOpaque: boolean): voi
     if (selRemove !== null) {
       runtime.msgSendVoid0(glassView, selRemove);
     }
-    const selRelease = selectorIfResponds(runtime, selRespondsToSelector, glassView, "release");
-    if (selRelease !== null) {
-      runtime.msgSendVoid0(glassView, selRelease);
-    } else {
-      runtime.msgSendVoid0(glassView, registerSelector(runtime, "release"));
-    }
+    runtime.msgSendVoid0(glassView, registerSelector(runtime, "release"));
     if (restoreOpaque && opaqueCleared && nsWindow !== null) {
       const selSetOpaque = selectorIfResponds(
         runtime,
@@ -215,13 +250,6 @@ export async function applyMacWindowMaterial(
       window.setVibrancy(value);
     }
   };
-
-  if (active === "none") {
-    detachGlassView(window, true);
-    setVibrancy(null);
-    window.setBackgroundColor(shouldUseDarkColors ? "#000000" : "#ffffff");
-    return "none";
-  }
 
   if (active === "vibrancy") {
     detachGlassView(window, false);
@@ -293,48 +321,11 @@ export async function applyMacWindowMaterial(
     }
     glassView = initialized;
 
-    let nsWindow: ObjcPtr | null = null;
-    let opaqueCleared = false;
-    const selWindow = selectorIfResponds(runtime, selRespondsToSelector, contentView, "window");
-    if (selWindow !== null) {
-      const candidateWindow = runtime.msgSendPtr0(contentView, selWindow);
-      if (isValidPtr(candidateWindow)) {
-        nsWindow = candidateWindow;
-        const selSetOpaque = selectorIfResponds(
-          runtime,
-          selRespondsToSelector,
-          nsWindow,
-          "setOpaque:",
-        );
-        if (selSetOpaque !== null) {
-          runtime.msgSendVoid1Bool(nsWindow, selSetOpaque, false);
-          opaqueCleared = true;
-        }
-        const selSetBackgroundColor = selectorIfResponds(
-          runtime,
-          selRespondsToSelector,
-          nsWindow,
-          "setBackgroundColor:",
-        );
-        if (selSetBackgroundColor !== null) {
-          const nsColorClass = runtime.objc_getClass("NSColor");
-          if (isValidPtr(nsColorClass)) {
-            const selClearColor = selectorIfResponds(
-              runtime,
-              selRespondsToSelector,
-              nsColorClass,
-              "clearColor",
-            );
-            if (selClearColor !== null) {
-              const clearColor = runtime.msgSendPtr0(nsColorClass, selClearColor);
-              if (isValidPtr(clearColor)) {
-                runtime.msgSendVoid1Ptr(nsWindow, selSetBackgroundColor, clearColor);
-              }
-            }
-          }
-        }
-      }
-    }
+    const { nsWindow, opaqueCleared } = prepareTransparentNsWindow(
+      runtime,
+      selRespondsToSelector,
+      contentView,
+    );
 
     const selSetStyle = selectorIfResponds(runtime, selRespondsToSelector, glassView, "setStyle:");
     if (selSetStyle !== null) {

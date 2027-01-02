@@ -68,35 +68,35 @@ export function resolveWindowMaterialState(
 ): DesktopWindowMaterialState {
   if (input.platform === "win32") {
     const build = parseWindowsBuildNumber(input.osRelease);
-    if (build !== null && build >= WINDOWS_11_22H2_BUILD) {
-      if (
-        input.reducedTransparency ||
-        input.highContrast ||
-        input.windowsTransparencyEnabled === false
-      ) {
-        return {
-          preference: input.preference,
-          active: "none",
-          supported: [...WINDOWS_SUPPORTED_MATERIALS],
-        };
-      }
-      const active: DesktopWindowMaterial =
-        input.preference === "mica" ||
-        input.preference === "tabbed" ||
-        input.preference === "acrylic" ||
-        input.preference === "none"
-          ? input.preference
-          : "mica";
+    if (build === null || build < WINDOWS_11_22H2_BUILD) {
       return {
         preference: input.preference,
-        active,
+        active: "none",
+        supported: [...UNSUPPORTED_MATERIALS],
+      };
+    }
+    if (
+      input.reducedTransparency ||
+      input.highContrast ||
+      input.windowsTransparencyEnabled === false
+    ) {
+      return {
+        preference: input.preference,
+        active: "none",
         supported: [...WINDOWS_SUPPORTED_MATERIALS],
       };
     }
+    const active: DesktopWindowMaterial =
+      input.preference === "mica" ||
+      input.preference === "tabbed" ||
+      input.preference === "acrylic" ||
+      input.preference === "none"
+        ? input.preference
+        : "mica";
     return {
       preference: input.preference,
-      active: "none",
-      supported: [...UNSUPPORTED_MATERIALS],
+      active,
+      supported: [...WINDOWS_SUPPORTED_MATERIALS],
     };
   }
 
@@ -112,25 +112,12 @@ export function resolveWindowMaterialState(
         supported,
       };
     }
-    const autoActive: DesktopWindowMaterial = liquidGlassAvailable ? "liquid-glass" : "vibrancy";
-    let active: DesktopWindowMaterial;
-    switch (input.preference) {
-      case "liquid-glass":
-        active = liquidGlassAvailable ? "liquid-glass" : "vibrancy";
-        break;
-      case "vibrancy":
-        active = "vibrancy";
-        break;
-      case "none":
-        active = "none";
-        break;
-      case "auto":
-      case "mica":
-      case "tabbed":
-      case "acrylic":
-        active = autoActive;
-        break;
-    }
+    const active: DesktopWindowMaterial =
+      input.preference === "none" || input.preference === "vibrancy"
+        ? input.preference
+        : liquidGlassAvailable
+          ? "liquid-glass"
+          : "vibrancy";
     return {
       preference: input.preference,
       active,
