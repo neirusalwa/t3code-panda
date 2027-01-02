@@ -71,6 +71,8 @@ import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { applyMacWindowMaterial, isMacLiquidGlassAvailable } from "./MacWindowMaterial.ts";
 import {
+  MACOS_TAHOE_DARWIN_MAJOR,
+  parseDarwinMajorVersion,
   resolveWindowMaterialState,
   windowMaterialConstructorOptions,
   windowMaterialStatesEqual,
@@ -79,6 +81,7 @@ import {
 import {
   applyWindowsWindowMaterial,
   readWindowsTransparencyEnabled,
+  recordInitialWindowsMaterial,
 } from "./WindowsWindowMaterial.ts";
 import { renderHtml } from "../DesktopHtml.ts";
 import connectingTemplate from "./connecting.html?raw";
@@ -633,28 +636,51 @@ export const make = Effect.gen(function* () {
   // The theme as of the last sync, for the title bar of a pop-out opened after it.
   let shouldUseDarkColors = false;
 
+  // Cached off the cold startup path so koffi/DLL loading never stalls BrowserWindow creation.
+  const cachedOsRelease = NodeOS.release();
+  let cachedWindowsTransparencyEnabled = true;
+  let cachedMacLiquidGlassAvailable =
+    environment.platform === "darwin" &&
+    (parseDarwinMajorVersion(cachedOsRelease) ?? 0) >= MACOS_TAHOE_DARWIN_MAJOR;
+
+  const resolveFastMaterialState = Effect.fn("desktop.window.resolveFastMaterialState")(function* (
+    preference: DesktopWindowMaterial,
+  ) {
+    const reducedTransparency = yield* electronTheme.prefersReducedTransparency;
+    const highContrast = yield* electronTheme.shouldUseHighContrastColors;
+    return resolveWindowMaterialState({
+      preference,
+      platform: environment.platform,
+      osRelease: cachedOsRelease,
+      reducedTransparency,
+      highContrast,
+      windowsTransparencyEnabled: cachedWindowsTransparencyEnabled,
+      macLiquidGlassAvailable: cachedMacLiquidGlassAvailable,
+    });
+  });
+
   const resolveCurrentMaterialState = Effect.fn("desktop.window.resolveMaterialState")(function* (
     preference: DesktopWindowMaterial,
   ) {
     const reducedTransparency = yield* electronTheme.prefersReducedTransparency;
     const highContrast = yield* electronTheme.shouldUseHighContrastColors;
-    const osRelease = NodeOS.release();
-    const windowsTransparencyEnabled =
-      environment.platform === "win32"
-        ? yield* Effect.promise(() => readWindowsTransparencyEnabled())
-        : true;
-    const macLiquidGlassAvailable =
-      environment.platform === "darwin"
-        ? yield* Effect.promise(() => isMacLiquidGlassAvailable(environment.platform, osRelease))
-        : false;
+    if (environment.platform === "win32") {
+      cachedWindowsTransparencyEnabled = yield* Effect.promise(() =>
+        readWindowsTransparencyEnabled(),
+      );
+    } else if (environment.platform === "darwin") {
+      cachedMacLiquidGlassAvailable = yield* Effect.promise(() =>
+        isMacLiquidGlassAvailable(environment.platform, cachedOsRelease),
+      );
+    }
     return resolveWindowMaterialState({
       preference,
       platform: environment.platform,
-      osRelease,
+      osRelease: cachedOsRelease,
       reducedTransparency,
       highContrast,
-      windowsTransparencyEnabled,
-      macLiquidGlassAvailable,
+      windowsTransparencyEnabled: cachedWindowsTransparencyEnabled,
+      macLiquidGlassAvailable: cachedMacLiquidGlassAvailable,
     });
   });
 
@@ -677,7 +703,7 @@ export const make = Effect.gen(function* () {
     });
 
   const initialDesktopSettings = yield* desktopSettings.get;
-  let currentMaterialState: DesktopWindowMaterialState = yield* resolveCurrentMaterialState(
+  let currentMaterialState: DesktopWindowMaterialState = yield* resolveFastMaterialState(
     initialDesktopSettings.windowMaterial,
   );
 
@@ -787,7 +813,7 @@ export const make = Effect.gen(function* () {
     const iconOption = getIconOption(iconPaths, environment.platform);
     shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
     const persistedSettings = yield* desktopSettings.get;
-    currentMaterialState = yield* resolveCurrentMaterialState(persistedSettings.windowMaterial);
+    currentMaterialState = yield* resolveFastMaterialState(persistedSettings.windowMaterial);
     const persistedBounds = persistedSettings.mainWindowBounds;
     const displayBoundsResult = yield* Effect.sync(() => {
       try {
@@ -849,13 +875,22 @@ export const make = Effect.gen(function* () {
       return Option.none();
     }
 
-    const appliedMainActive = yield* applyMaterialToWindow(
-      window,
-      currentMaterialState.active,
-      shouldUseDarkColors,
-    );
-    if (appliedMainActive !== currentMaterialState.active) {
-      currentMaterialState = { ...currentMaterialState, active: appliedMainActive };
+    if (environment.platform === "win32") {
+      // Electron's BrowserWindow constructor already applies backgroundMaterial + backgroundColor
+      // in C++, so record the state without loading koffi/dwmapi on the cold startup path.
+      recordInitialWindowsMaterial(window, currentMaterialState.active, shouldUseDarkColors);
+    } else if (
+      environment.platform === "darwin" &&
+      currentMaterialState.active === "liquid-glass"
+    ) {
+      const appliedMainActive = yield* applyMaterialToWindow(
+        window,
+        currentMaterialState.active,
+        shouldUseDarkColors,
+      );
+      if (appliedMainActive !== currentMaterialState.active) {
+        currentMaterialState = { ...currentMaterialState, active: appliedMainActive };
+      }
     }
 
     if (isWsl) WslImagePaste.trackWslImagePaste(window.webContents);
@@ -1260,6 +1295,7 @@ export const make = Effect.gen(function* () {
         });
       }
       if (environment.platform === "win32") {
+        recordInitialWindowsMaterial(popout, currentMaterialState.active, shouldUseDarkColors);
         const readPopoutState = makeWindowStateReader(popout, null);
         readPopoutState();
         popout.on("resize", readPopoutState);
@@ -1267,18 +1303,28 @@ export const make = Effect.gen(function* () {
         popout.on("maximize", readPopoutState);
         popout.on("unmaximize", readPopoutState);
         returnToDisplayAfterRestore(popout, readPopoutState);
-        const resyncPopoutWindowsMaterial = () => {
+        popout.on("restore", () => {
+          if (popout.isDestroyed()) return;
+          void applyWindowsWindowMaterial(
+            popout,
+            currentMaterialState.active,
+            shouldUseDarkColors,
+            undefined,
+            { force: true },
+          );
+        });
+        popout.on("show", () => {
           if (popout.isDestroyed()) return;
           void applyWindowsWindowMaterial(popout, currentMaterialState.active, shouldUseDarkColors);
-        };
-        popout.on("restore", resyncPopoutWindowsMaterial);
-        popout.on("show", resyncPopoutWindowsMaterial);
+        });
       }
-      runFork(
-        applyMaterialToWindow(popout, currentMaterialState.active, shouldUseDarkColors).pipe(
-          Effect.asVoid,
-        ),
-      );
+      if (environment.platform === "darwin" && currentMaterialState.active === "liquid-glass") {
+        runFork(
+          applyMaterialToWindow(popout, currentMaterialState.active, shouldUseDarkColors).pipe(
+            Effect.asVoid,
+          ),
+        );
+      }
       popout.webContents.setWindowOpenHandler(openWebLink);
       installWindowInputHandlers(popout);
       if (isWsl) WslImagePaste.trackWslImagePaste(popout.webContents);
@@ -1454,12 +1500,31 @@ export const make = Effect.gen(function* () {
     window.on("restore", sendHiddenState);
     if (environment.platform === "win32") {
       returnToDisplayAfterRestore(window, readPersistableState);
-      const resyncMainWindowsMaterial = () => {
+      window.on("restore", () => {
+        if (window.isDestroyed()) return;
+        void applyWindowsWindowMaterial(
+          window,
+          currentMaterialState.active,
+          shouldUseDarkColors,
+          undefined,
+          { force: true },
+        );
+      });
+      window.on("show", () => {
         if (window.isDestroyed()) return;
         void applyWindowsWindowMaterial(window, currentMaterialState.active, shouldUseDarkColors);
-      };
-      window.on("restore", resyncMainWindowsMaterial);
-      window.on("show", resyncMainWindowsMaterial);
+      });
+      // Probe HKCU EnableTransparency off the cold startup path; only re-sync if OS disabled it.
+      runFork(
+        Effect.gen(function* () {
+          const enabled = yield* Effect.promise(() => readWindowsTransparencyEnabled());
+          cachedWindowsTransparencyEnabled = enabled;
+          if (!enabled && currentMaterialState.active !== "none") {
+            const latest = yield* desktopSettings.get;
+            yield* applyAndSyncAppearance(latest.windowMaterial);
+          }
+        }),
+      );
     }
     window.on("hide", sendHiddenState);
     window.on("show", sendHiddenState);

@@ -2074,8 +2074,13 @@ html[data-native-material]:not([data-native-material="none"]) {
     border-right-width: 0;
   }
 
+  & [data-slot="sidebar"]:not([data-mobile="true"]) [data-slot="sidebar-inner"] {
+    contain: layout style;
+  }
+
   & [data-slot="sidebar-inset"] {
     background-color: var(--background);
+    isolation: isolate;
   }
 
   & [data-slot="sidebar"][data-side="left"][data-state="expanded"] ~ [data-slot="sidebar-inset"] {

@@ -18,6 +18,42 @@ export const DWMSBT_MAINWINDOW = 2;
 export const DWMSBT_TRANSIENTWINDOW = 3;
 export const DWMSBT_TABBEDWINDOW = 4;
 
+type ElectronWindowsMaterial = "none" | "mica" | "tabbed" | "acrylic";
+
+const makeInt32Buffer = (value: number): Buffer => {
+  const buf = Buffer.alloc(4);
+  buf.writeInt32LE(value, 0);
+  return buf;
+};
+
+const makeMarginsBuffer = (left: number, right: number, top: number, bottom: number): Buffer => {
+  const buf = Buffer.alloc(16);
+  buf.writeInt32LE(left, 0);
+  buf.writeInt32LE(right, 4);
+  buf.writeInt32LE(top, 8);
+  buf.writeInt32LE(bottom, 12);
+  return buf;
+};
+
+const DARK_MODE_ON_BUFFER = makeInt32Buffer(1);
+const DARK_MODE_OFF_BUFFER = makeInt32Buffer(0);
+const BACKDROP_BUFFERS: Record<ElectronWindowsMaterial, Buffer> = {
+  none: makeInt32Buffer(DWMSBT_NONE),
+  mica: makeInt32Buffer(DWMSBT_MAINWINDOW),
+  acrylic: makeInt32Buffer(DWMSBT_TRANSIENTWINDOW),
+  tabbed: makeInt32Buffer(DWMSBT_TABBEDWINDOW),
+};
+// Sheet-of-glass MARGINS {-1, -1, -1, -1} extends DWM backdrop across the full client area.
+const SHEET_OF_GLASS_MARGINS = makeMarginsBuffer(-1, -1, -1, -1);
+const RESET_CLIENT_MARGINS = makeMarginsBuffer(0, 0, 0, 0);
+
+interface AppliedWindowsMaterialState {
+  readonly material: ElectronWindowsMaterial;
+  readonly dark: boolean;
+}
+
+const appliedWindowsMaterials = new WeakMap<WindowsMaterialWindow, AppliedWindowsMaterialState>();
+
 interface Advapi32Bindings {
   readonly regGetValueW: (
     hkey: number,
@@ -126,17 +162,19 @@ function readWindowsHandle(
   return null;
 }
 
-function backdropTypeForMaterial(material: "none" | "mica" | "tabbed" | "acrylic"): number {
-  switch (material) {
-    case "mica":
-      return DWMSBT_MAINWINDOW;
-    case "acrylic":
-      return DWMSBT_TRANSIENTWINDOW;
-    case "tabbed":
-      return DWMSBT_TABBEDWINDOW;
-    case "none":
-      return DWMSBT_NONE;
-  }
+function toElectronWindowsMaterial(active: DesktopWindowMaterial): ElectronWindowsMaterial {
+  return active === "mica" || active === "tabbed" || active === "acrylic" ? active : "none";
+}
+
+export function recordInitialWindowsMaterial(
+  window: WindowsMaterialWindow,
+  active: DesktopWindowMaterial,
+  shouldUseDarkColors: boolean,
+): void {
+  appliedWindowsMaterials.set(window, {
+    material: toElectronWindowsMaterial(active),
+    dark: shouldUseDarkColors,
+  });
 }
 
 export async function readWindowsTransparencyEnabled(
@@ -181,17 +219,30 @@ export async function applyWindowsWindowMaterial(
   active: DesktopWindowMaterial,
   shouldUseDarkColors: boolean,
   loadKoffi?: WindowsMaterialKoffiLoader,
+  options?: { readonly force?: boolean },
 ): Promise<void> {
   if (window.isDestroyed()) return;
 
-  const solidBackground = shouldUseDarkColors ? "#000000" : "#ffffff";
-  const electronMaterial =
-    active === "mica" || active === "tabbed" || active === "acrylic" ? active : "none";
+  const electronMaterial = toElectronWindowsMaterial(active);
+  const previous = appliedWindowsMaterials.get(window);
+  if (
+    options?.force !== true &&
+    previous !== undefined &&
+    previous.material === electronMaterial &&
+    previous.dark === shouldUseDarkColors
+  ) {
+    return;
+  }
 
+  const solidBackground = shouldUseDarkColors ? "#000000" : "#ffffff";
   window.setBackgroundColor(electronMaterial !== "none" ? "#00000000" : solidBackground);
   if (typeof window.setBackgroundMaterial === "function") {
     window.setBackgroundMaterial(electronMaterial);
   }
+  appliedWindowsMaterials.set(window, {
+    material: electronMaterial,
+    dark: shouldUseDarkColors,
+  });
 
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Native Win32 DLL loading is gated to win32 unless a test loader is injected.
   if (loadKoffi === undefined && process.platform !== "win32") {
@@ -203,23 +254,18 @@ export async function applyWindowsWindowMaterial(
 
   try {
     const { dwmSetWindowAttribute, dwmExtendFrameIntoClientArea } = await getDwmapi(loadKoffi);
-
-    const darkModeBuffer = Buffer.alloc(4);
-    darkModeBuffer.writeInt32LE(shouldUseDarkColors ? 1 : 0, 0);
-    dwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, darkModeBuffer, 4);
-
-    const backdropBuffer = Buffer.alloc(4);
-    backdropBuffer.writeInt32LE(backdropTypeForMaterial(electronMaterial), 0);
-    dwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, backdropBuffer, 4);
-
+    dwmSetWindowAttribute(
+      hwnd,
+      DWMWA_USE_IMMERSIVE_DARK_MODE,
+      shouldUseDarkColors ? DARK_MODE_ON_BUFFER : DARK_MODE_OFF_BUFFER,
+      4,
+    );
+    dwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, BACKDROP_BUFFERS[electronMaterial], 4);
     if (electronMaterial !== "none") {
-      // Sheet-of-glass MARGINS {-1, -1, -1, -1} prevents an opaque client area after runtime toggles or restore.
-      const margins = Buffer.alloc(16);
-      margins.writeInt32LE(-1, 0);
-      margins.writeInt32LE(-1, 4);
-      margins.writeInt32LE(-1, 8);
-      margins.writeInt32LE(-1, 12);
-      dwmExtendFrameIntoClientArea(hwnd, margins);
+      dwmExtendFrameIntoClientArea(hwnd, SHEET_OF_GLASS_MARGINS);
+    } else if (previous !== undefined && previous.material !== "none") {
+      // Release the sheet-of-glass composition margin when returning to an opaque window.
+      dwmExtendFrameIntoClientArea(hwnd, RESET_CLIENT_MARGINS);
     }
   } catch {
     // Missing DLLs or mocked handles fall back to Electron's built-in backgroundMaterial.

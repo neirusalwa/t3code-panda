@@ -10,6 +10,7 @@ import {
   DWMWA_SYSTEMBACKDROP_TYPE,
   DWMWA_USE_IMMERSIVE_DARK_MODE,
   readWindowsTransparencyEnabled,
+  recordInitialWindowsMaterial,
   type WindowsMaterialKoffi,
   type WindowsMaterialWindow,
 } from "./WindowsWindowMaterial.ts";
@@ -210,5 +211,38 @@ describe("WindowsWindowMaterial", () => {
 
     assert.deepEqual(setBackgroundColor.mock.calls, [["#00000000"]]);
     assert.deepEqual(setBackgroundMaterial.mock.calls, [["mica"]]);
+  });
+
+  it("skips redundant FFI work for unchanged state unless forced, and resets margins when leaving a material", async () => {
+    const dwmSetCalls: Array<{
+      readonly hwnd: bigint;
+      readonly attribute: number;
+      readonly value: number;
+      readonly size: number;
+    }> = [];
+    const extendCalls: Array<{
+      readonly hwnd: bigint;
+      readonly margins: readonly [number, number, number, number];
+    }> = [];
+    const koffiLoader = makeFakeKoffi({ dwmSetCalls, extendCalls });
+    const { window, setBackgroundColor, setBackgroundMaterial } = makeFakeWindow(0x99n);
+
+    recordInitialWindowsMaterial(window, "mica", true);
+    await applyWindowsWindowMaterial(window, "mica", true, koffiLoader);
+    assert.equal(setBackgroundColor.mock.calls.length, 0);
+    assert.equal(setBackgroundMaterial.mock.calls.length, 0);
+    assert.equal(dwmSetCalls.length, 0);
+
+    // Forced restore re-applies DWM attributes and sheet-of-glass margins.
+    await applyWindowsWindowMaterial(window, "mica", true, koffiLoader, { force: true });
+    assert.equal(setBackgroundMaterial.mock.calls.length, 1);
+    assert.deepEqual(extendCalls, [{ hwnd: 0x99n, margins: [-1, -1, -1, -1] }]);
+
+    // Switching back to none resets client margins to release the DWM composition surface.
+    await applyWindowsWindowMaterial(window, "none", false, koffiLoader);
+    assert.deepEqual(extendCalls, [
+      { hwnd: 0x99n, margins: [-1, -1, -1, -1] },
+      { hwnd: 0x99n, margins: [0, 0, 0, 0] },
+    ]);
   });
 });
