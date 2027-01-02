@@ -1,8 +1,10 @@
 import {
   DesktopServerExposureModeSchema,
   DesktopUpdateChannelSchema,
+  DesktopWindowMaterialSchema,
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
+  type DesktopWindowMaterial,
 } from "@t3tools/contracts/ipc";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
@@ -44,6 +46,7 @@ export interface DesktopSettings {
   readonly tailscaleServePort: number;
   readonly updateChannel: DesktopUpdateChannel;
   readonly updateChannelConfiguredByUser: boolean;
+  readonly windowMaterial: DesktopWindowMaterial;
   readonly wslBackendEnabled: boolean;
   readonly wslDistro: string | null;
   // Requires restart because the pool chooses its primary spec at layer initialization.
@@ -86,6 +89,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
   updateChannel: "latest",
   updateChannelConfiguredByUser: false,
+  windowMaterial: "auto",
   wslBackendEnabled: false,
   wslDistro: null,
   wslOnly: false,
@@ -114,6 +118,7 @@ const DesktopSettingsDocument = Schema.Struct({
   tailscaleServePort: optionalReadableKey(Schema.Number),
   updateChannel: optionalReadableKey(DesktopUpdateChannelSchema),
   updateChannelConfiguredByUser: optionalReadableKey(Schema.Boolean),
+  windowMaterial: optionalReadableKey(DesktopWindowMaterialSchema),
   wslBackendEnabled: optionalReadableKey(Schema.Boolean),
   wslMode: optionalReadableKey(Schema.Literals(["local", "wsl"])),
   wslDistro: optionalReadableKey(Schema.NullOr(Schema.String)),
@@ -182,6 +187,9 @@ export class DesktopAppSettings extends Context.Service<
     }) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setUpdateChannel: (
       channel: DesktopUpdateChannel,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setWindowMaterial: (
+      material: DesktopWindowMaterial,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setWslBackendEnabled: (
       enabled: boolean,
@@ -252,6 +260,7 @@ function normalizeDesktopSettingsDocument(
       ? Option.getOrElse(parsedUpdateChannel, () => defaultSettings.updateChannel)
       : defaultSettings.updateChannel,
     updateChannelConfiguredByUser,
+    windowMaterial: parsed.windowMaterial ?? defaultSettings.windowMaterial,
     wslBackendEnabled,
     wslDistro: normalizeWslDistro(parsed.wslDistro),
     wslOnly: parsed.wslOnly === true,
@@ -294,6 +303,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.updateChannelConfiguredByUser !== defaults.updateChannelConfiguredByUser) {
     document.updateChannelConfiguredByUser = settings.updateChannelConfiguredByUser;
+  }
+  if (settings.windowMaterial !== defaults.windowMaterial) {
+    document.windowMaterial = settings.windowMaterial;
   }
   if (settings.wslBackendEnabled !== defaults.wslBackendEnabled) {
     document.wslBackendEnabled = settings.wslBackendEnabled;
@@ -363,6 +375,18 @@ function setUpdateChannel(
         ...settings,
         updateChannel: requestedChannel,
         updateChannelConfiguredByUser: true,
+      };
+}
+
+function setWindowMaterial(
+  settings: DesktopSettings,
+  material: DesktopWindowMaterial,
+): DesktopSettings {
+  return settings.windowMaterial === material
+    ? settings
+    : {
+        ...settings,
+        windowMaterial: material,
       };
 }
 
@@ -605,6 +629,11 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setUpdateChannel(settings, channel));
     }),
+    setWindowMaterial: Effect.fn("desktop.settings.setWindowMaterial")(function* (material) {
+      yield* Effect.annotateCurrentSpan({ material });
+
+      return yield* persist((settings) => setWindowMaterial(settings, material));
+    }),
     setWslBackendEnabled: Effect.fn("desktop.settings.setWslBackendEnabled")(function* (enabled) {
       yield* Effect.annotateCurrentSpan({ enabled });
 
@@ -707,6 +736,9 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         }),
         setUpdateChannel: Effect.fn("DesktopAppSettings.setUpdateChannel")(function (channel) {
           return update((settings) => setUpdateChannel(settings, channel));
+        }),
+        setWindowMaterial: Effect.fn("DesktopAppSettings.setWindowMaterial")(function (material) {
+          return update((settings) => setWindowMaterial(settings, material));
         }),
         setWslBackendEnabled: Effect.fn("DesktopAppSettings.setWslBackendEnabled")(
           function (enabled) {

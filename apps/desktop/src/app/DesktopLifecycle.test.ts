@@ -63,6 +63,8 @@ function layerElectronApp(
 
 const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
   shouldUseDarkColors: Effect.succeed(false),
+  prefersReducedTransparency: Effect.succeed(false),
+  shouldUseHighContrastColors: Effect.succeed(false),
   setSource: () => Effect.void,
   onUpdated: () => Effect.void,
 });
@@ -109,6 +111,17 @@ function layerDesktopWindow(
     threadPopout: () => Effect.succeedNone,
     workingThreadPopout: Effect.succeedNone,
     runMainContentsCommand: () => Effect.void,
+    getWindowMaterialState: Effect.succeed({
+      preference: "auto" as const,
+      active: "none" as const,
+      supported: ["none" as const],
+    }),
+    setWindowMaterial: (material) =>
+      Effect.succeed({
+        preference: material,
+        active: "none" as const,
+        supported: ["none" as const],
+      }),
     syncAppearance: Effect.void,
   });
 }

@@ -26,6 +26,8 @@ export class ElectronTheme extends Context.Service<
   ElectronTheme,
   {
     readonly shouldUseDarkColors: Effect.Effect<boolean>;
+    readonly prefersReducedTransparency: Effect.Effect<boolean>;
+    readonly shouldUseHighContrastColors: Effect.Effect<boolean>;
     readonly setSource: (theme: DesktopTheme) => Effect.Effect<void, ElectronThemeSetSourceError>;
     readonly onUpdated: (listener: () => void) => Effect.Effect<void, never, Scope.Scope>;
   }
@@ -64,6 +66,12 @@ export const makeWith = Effect.fn("ElectronTheme.make")(function* (
 
   return ElectronTheme.of({
     shouldUseDarkColors: Effect.sync(() => Electron.nativeTheme.shouldUseDarkColors),
+    prefersReducedTransparency: Effect.sync(
+      () => Electron.nativeTheme.prefersReducedTransparency === true,
+    ),
+    shouldUseHighContrastColors: Effect.sync(
+      () => Electron.nativeTheme.shouldUseHighContrastColors === true,
+    ),
     setSource: Effect.fn("ElectronTheme.setSource")(function (theme) {
       return Effect.try({
         try: () => {

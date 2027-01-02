@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -13,7 +15,11 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
-import type { DesktopSnapShotEvent } from "@t3tools/contracts/ipc";
+import type {
+  DesktopSnapShotEvent,
+  DesktopWindowMaterial,
+  DesktopWindowMaterialState,
+} from "@t3tools/contracts/ipc";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
@@ -39,6 +45,7 @@ import {
   TRACKPAD_SCROLL_END_CHANNEL,
   WINDOW_FULLSCREEN_STATE_CHANNEL,
   WINDOW_HIDDEN_STATE_CHANNEL,
+  WINDOW_MATERIAL_STATE_CHANNEL,
 } from "../ipc/channels.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
@@ -62,6 +69,17 @@ import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
+import { applyMacWindowMaterial, isMacLiquidGlassAvailable } from "./MacWindowMaterial.ts";
+import {
+  resolveWindowMaterialState,
+  windowMaterialConstructorOptions,
+  windowMaterialStatesEqual,
+  windowTitleBarColor,
+} from "./WindowMaterial.ts";
+import {
+  applyWindowsWindowMaterial,
+  readWindowsTransparencyEnabled,
+} from "./WindowsWindowMaterial.ts";
 import { renderHtml } from "../DesktopHtml.ts";
 import connectingTemplate from "./connecting.html?raw";
 
@@ -105,7 +123,6 @@ function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
   });
 }
 
-const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
 const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
 const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
@@ -176,6 +193,10 @@ export class DesktopWindow extends Context.Service<
     /** The thread pop-out the user last worked in, unless that was the main window. */
     readonly workingThreadPopout: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
+    readonly getWindowMaterialState: Effect.Effect<DesktopWindowMaterialState>;
+    readonly setWindowMaterial: (
+      material: DesktopWindowMaterial,
+    ) => Effect.Effect<DesktopWindowMaterialState>;
     readonly syncAppearance: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopWindow") {}
@@ -505,6 +526,7 @@ function concealPendingQuitWindow(
 function getWindowTitleBarOptions(
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
+  activeMaterial: DesktopWindowMaterial = "none",
 ): WindowTitleBarOptions {
   if (platform === "darwin") {
     return {
@@ -519,26 +541,30 @@ function getWindowTitleBarOptions(
   return {
     titleBarStyle: "hidden",
     titleBarOverlay: {
-      color: TITLEBAR_COLOR,
+      color: windowTitleBarColor(activeMaterial, platform),
       height: platform === "win32" ? WINDOWS_TITLEBAR_HEIGHT : WORKSPACE_TOPBAR_HEIGHT,
       symbolColor: shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
     },
   };
 }
 
-function syncWindowAppearance(
+function syncWindowTitleBarOverlay(
   window: Electron.BrowserWindow,
   hasTitleBarOverlay: boolean,
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
+  activeMaterial: DesktopWindowMaterial,
 ): Effect.Effect<void> {
   return Effect.sync(() => {
     if (window.isDestroyed()) {
       return;
     }
 
-    window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
-    const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
+    const { titleBarOverlay } = getWindowTitleBarOptions(
+      shouldUseDarkColors,
+      platform,
+      activeMaterial,
+    );
     if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
       window.setTitleBarOverlay(titleBarOverlay);
     }
@@ -607,6 +633,113 @@ export const make = Effect.gen(function* () {
   // The theme as of the last sync, for the title bar of a pop-out opened after it.
   let shouldUseDarkColors = false;
 
+  const resolveCurrentMaterialState = Effect.fn("desktop.window.resolveMaterialState")(function* (
+    preference: DesktopWindowMaterial,
+  ) {
+    const reducedTransparency = yield* electronTheme.prefersReducedTransparency;
+    const highContrast = yield* electronTheme.shouldUseHighContrastColors;
+    const osRelease = NodeOS.release();
+    const windowsTransparencyEnabled =
+      environment.platform === "win32"
+        ? yield* Effect.promise(() => readWindowsTransparencyEnabled())
+        : true;
+    const macLiquidGlassAvailable =
+      environment.platform === "darwin"
+        ? yield* Effect.promise(() => isMacLiquidGlassAvailable(environment.platform, osRelease))
+        : false;
+    return resolveWindowMaterialState({
+      preference,
+      platform: environment.platform,
+      osRelease,
+      reducedTransparency,
+      highContrast,
+      windowsTransparencyEnabled,
+      macLiquidGlassAvailable,
+    });
+  });
+
+  const applyMaterialToWindow = (
+    window: Electron.BrowserWindow,
+    active: DesktopWindowMaterial,
+    dark: boolean,
+  ): Effect.Effect<DesktopWindowMaterial> =>
+    Effect.promise(async () => {
+      if (window.isDestroyed()) return active;
+      if (environment.platform === "win32") {
+        await applyWindowsWindowMaterial(window, active, dark);
+        return active;
+      }
+      if (environment.platform === "darwin") {
+        return await applyMacWindowMaterial(window, active, dark);
+      }
+      window.setBackgroundColor(getInitialWindowBackgroundColor(dark));
+      return "none";
+    });
+
+  const initialDesktopSettings = yield* desktopSettings.get;
+  let currentMaterialState: DesktopWindowMaterialState = yield* resolveCurrentMaterialState(
+    initialDesktopSettings.windowMaterial,
+  );
+
+  const pushMaterialStateToMain = Effect.fn("desktop.window.pushMaterialStateToMain")(function* (
+    state: DesktopWindowMaterialState,
+  ) {
+    const main = yield* electronWindow.main;
+    if (Option.isSome(main) && !main.value.isDestroyed()) {
+      main.value.webContents.send(WINDOW_MATERIAL_STATE_CHANNEL, state);
+    }
+  });
+
+  const applyAndSyncAppearance = Effect.fn("desktop.window.applyAndSyncAppearance")(function* (
+    preference: DesktopWindowMaterial,
+  ) {
+    const previousState = currentMaterialState;
+    shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+    const nextState = yield* resolveCurrentMaterialState(preference);
+    let effectiveActive = nextState.active;
+    const splash = yield* Ref.get(splashWindowRef);
+
+    yield* electronWindow.syncAllAppearance((window, { titleBarOverlay }) =>
+      Effect.gen(function* () {
+        if (window.isDestroyed()) return;
+        if (Option.isSome(splash) && splash.value === window) {
+          window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
+          return;
+        }
+        const applied = yield* applyMaterialToWindow(window, effectiveActive, shouldUseDarkColors);
+        effectiveActive = applied;
+        yield* syncWindowTitleBarOverlay(
+          window,
+          titleBarOverlay,
+          shouldUseDarkColors,
+          environment.platform,
+          applied,
+        );
+      }),
+    );
+
+    // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
+    for (const popout of threadPopouts.values()) {
+      if (popout.isDestroyed()) continue;
+      yield* applyMaterialToWindow(popout, effectiveActive, shouldUseDarkColors);
+      yield* syncWindowTitleBarOverlay(
+        popout,
+        true,
+        shouldUseDarkColors,
+        environment.platform,
+        effectiveActive,
+      );
+    }
+
+    const finalState: DesktopWindowMaterialState =
+      effectiveActive === nextState.active ? nextState : { ...nextState, active: effectiveActive };
+    currentMaterialState = finalState;
+    if (!windowMaterialStatesEqual(previousState, finalState)) {
+      yield* pushMaterialStateToMain(finalState);
+    }
+    return finalState;
+  });
+
   const dismissConnectingSplash = Effect.gen(function* () {
     const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
     if (Option.isSome(splash) && !splash.value.isDestroyed()) {
@@ -654,6 +787,7 @@ export const make = Effect.gen(function* () {
     const iconOption = getIconOption(iconPaths, environment.platform);
     shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
     const persistedSettings = yield* desktopSettings.get;
+    currentMaterialState = yield* resolveCurrentMaterialState(persistedSettings.windowMaterial);
     const persistedBounds = persistedSettings.mainWindowBounds;
     const displayBoundsResult = yield* Effect.sync(() => {
       try {
@@ -684,10 +818,18 @@ export const make = Effect.gen(function* () {
       show: false,
       autoHideMenuBar: true,
       ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
-      backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+      ...windowMaterialConstructorOptions(
+        currentMaterialState.active,
+        shouldUseDarkColors,
+        environment.platform,
+      ),
       ...iconOption,
       title: environment.displayName,
-      ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
+      ...getWindowTitleBarOptions(
+        shouldUseDarkColors,
+        environment.platform,
+        currentMaterialState.active,
+      ),
       webPreferences: {
         preload: environment.preloadPath,
         scrollBounce: true,
@@ -705,6 +847,15 @@ export const make = Effect.gen(function* () {
     if (yield* Ref.get(desktopState.quitting)) {
       yield* electronWindow.destroyAll;
       return Option.none();
+    }
+
+    const appliedMainActive = yield* applyMaterialToWindow(
+      window,
+      currentMaterialState.active,
+      shouldUseDarkColors,
+    );
+    if (appliedMainActive !== currentMaterialState.active) {
+      currentMaterialState = { ...currentMaterialState, active: appliedMainActive };
     }
 
     if (isWsl) WslImagePaste.trackWslImagePaste(window.webContents);
@@ -983,10 +1134,18 @@ export const make = Effect.gen(function* () {
           minWidth: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width,
           minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
           autoHideMenuBar: true,
-          backgroundColor: window.getBackgroundColor(),
+          ...windowMaterialConstructorOptions(
+            currentMaterialState.active,
+            shouldUseDarkColors,
+            environment.platform,
+          ),
           ...iconOption,
           // The chat draws its own header, like the main window.
-          ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
+          ...getWindowTitleBarOptions(
+            shouldUseDarkColors,
+            environment.platform,
+            currentMaterialState.active,
+          ),
         },
       };
     });
@@ -1108,7 +1267,18 @@ export const make = Effect.gen(function* () {
         popout.on("maximize", readPopoutState);
         popout.on("unmaximize", readPopoutState);
         returnToDisplayAfterRestore(popout, readPopoutState);
+        const resyncPopoutWindowsMaterial = () => {
+          if (popout.isDestroyed()) return;
+          void applyWindowsWindowMaterial(popout, currentMaterialState.active, shouldUseDarkColors);
+        };
+        popout.on("restore", resyncPopoutWindowsMaterial);
+        popout.on("show", resyncPopoutWindowsMaterial);
       }
+      runFork(
+        applyMaterialToWindow(popout, currentMaterialState.active, shouldUseDarkColors).pipe(
+          Effect.asVoid,
+        ),
+      );
       popout.webContents.setWindowOpenHandler(openWebLink);
       installWindowInputHandlers(popout);
       if (isWsl) WslImagePaste.trackWslImagePaste(popout.webContents);
@@ -1284,6 +1454,12 @@ export const make = Effect.gen(function* () {
     window.on("restore", sendHiddenState);
     if (environment.platform === "win32") {
       returnToDisplayAfterRestore(window, readPersistableState);
+      const resyncMainWindowsMaterial = () => {
+        if (window.isDestroyed()) return;
+        void applyWindowsWindowMaterial(window, currentMaterialState.active, shouldUseDarkColors);
+      };
+      window.on("restore", resyncMainWindowsMaterial);
+      window.on("show", resyncMainWindowsMaterial);
     }
     window.on("hide", sendHiddenState);
     window.on("show", sendHiddenState);
@@ -1754,15 +1930,22 @@ export const make = Effect.gen(function* () {
       else if (command === "forceReload") webContents.reloadIgnoringCache();
       else webContents.toggleDevTools();
     }),
-    syncAppearance: Effect.gen(function* () {
-      shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
-      yield* electronWindow.syncAllAppearance((window, { titleBarOverlay }) =>
-        syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
+    getWindowMaterialState: Effect.sync(() => currentMaterialState),
+    setWindowMaterial: Effect.fn("desktop.window.setWindowMaterial")(function* (material) {
+      yield* Effect.annotateCurrentSpan({ material });
+      yield* desktopSettings.setWindowMaterial(material).pipe(
+        Effect.asVoid,
+        Effect.catch((error) =>
+          logWindowWarning("failed to persist window material", {
+            message: error.message,
+          }),
+        ),
       );
-      // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
-      for (const popout of threadPopouts.values()) {
-        yield* syncWindowAppearance(popout, true, shouldUseDarkColors, environment.platform);
-      }
+      return yield* applyAndSyncAppearance(material);
+    }),
+    syncAppearance: Effect.gen(function* () {
+      const settings = yield* desktopSettings.get;
+      yield* applyAndSyncAppearance(settings.windowMaterial);
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });
 });

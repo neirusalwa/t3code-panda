@@ -280,6 +280,17 @@ function layerPool(
           workingThreadPopout: Effect.succeedNone,
           runMainContentsCommand:
             options.onMainContentsCommand ?? (() => Effect.die("unexpected main contents command")),
+          getWindowMaterialState: Effect.succeed({
+            preference: "auto",
+            active: "none",
+            supported: ["none"],
+          }),
+          setWindowMaterial: (material) =>
+            Effect.succeed({
+              preference: material,
+              active: "none",
+              supported: ["none"],
+            }),
           syncAppearance: Effect.void,
         } satisfies DesktopWindow.DesktopWindow["Service"]),
       ),

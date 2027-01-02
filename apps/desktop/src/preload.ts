@@ -7,6 +7,8 @@ import type {
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
+  DesktopWindowMaterial,
+  DesktopWindowMaterialState,
 } from "@t3tools/contracts/ipc";
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
@@ -32,6 +34,71 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
     (id === undefined || typeof id === "string")
   );
 }
+
+const WINDOW_MATERIAL_VALUES = new Set<DesktopWindowMaterial>([
+  "auto",
+  "none",
+  "mica",
+  "tabbed",
+  "acrylic",
+  "vibrancy",
+  "liquid-glass",
+]);
+function isDesktopWindowMaterial(value: unknown): value is DesktopWindowMaterial {
+  return typeof value === "string" && WINDOW_MATERIAL_VALUES.has(value as DesktopWindowMaterial);
+}
+function isDesktopWindowMaterialState(value: unknown): value is DesktopWindowMaterialState {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as {
+    readonly preference?: unknown;
+    readonly active?: unknown;
+    readonly supported?: unknown;
+  };
+  return (
+    isDesktopWindowMaterial(candidate.preference) &&
+    isDesktopWindowMaterial(candidate.active) &&
+    Array.isArray(candidate.supported) &&
+    candidate.supported.every(isDesktopWindowMaterial)
+  );
+}
+
+let latestWindowMaterialState: DesktopWindowMaterialState | null = null;
+function stampNativeMaterialAttribute(state: DesktopWindowMaterialState | null): void {
+  const root = document.documentElement;
+  if (!root) return;
+  if (state !== null && state.active !== "none") {
+    root.dataset.nativeMaterial = state.active;
+  } else {
+    delete root.dataset.nativeMaterial;
+  }
+}
+
+try {
+  const initialMaterialState: unknown = ipcRenderer.sendSync(
+    IpcChannels.GET_WINDOW_MATERIAL_STATE_CHANNEL,
+  );
+  if (isDesktopWindowMaterialState(initialMaterialState)) {
+    latestWindowMaterialState = initialMaterialState;
+  }
+} catch {}
+
+// Stamp before any page script runs so native-material surfaces never flash opaque.
+stampNativeMaterialAttribute(latestWindowMaterialState);
+if (!document.documentElement) {
+  window.addEventListener(
+    "DOMContentLoaded",
+    () => stampNativeMaterialAttribute(latestWindowMaterialState),
+    { once: true },
+  );
+}
+ipcRenderer.on(
+  IpcChannels.WINDOW_MATERIAL_STATE_CHANNEL,
+  (_event: Electron.IpcRendererEvent, state: unknown) => {
+    if (!isDesktopWindowMaterialState(state)) return;
+    latestWindowMaterialState = state;
+    stampNativeMaterialAttribute(state);
+  },
+);
 
 exposeClerkBridge({ passkeys: true });
 
@@ -289,6 +356,36 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.PICK_PROJECT_FAVICON_CHANNEL, initialPath),
   pickThemeFiles: () => ipcRenderer.invoke(IpcChannels.PICK_THEME_FILES_CHANNEL, undefined),
   setTheme: (theme) => ipcRenderer.invoke(IpcChannels.SET_THEME_CHANNEL, theme),
+  getWindowMaterialState: () => {
+    const result: unknown = ipcRenderer.sendSync(IpcChannels.GET_WINDOW_MATERIAL_STATE_CHANNEL);
+    if (!isDesktopWindowMaterialState(result)) {
+      return null;
+    }
+    latestWindowMaterialState = result;
+    return result;
+  },
+  setWindowMaterial: async (material) => {
+    const nextState = (await ipcRenderer.invoke(
+      IpcChannels.SET_WINDOW_MATERIAL_CHANNEL,
+      material,
+    )) as DesktopWindowMaterialState;
+    if (isDesktopWindowMaterialState(nextState)) {
+      latestWindowMaterialState = nextState;
+      stampNativeMaterialAttribute(nextState);
+    }
+    return nextState;
+  },
+  onWindowMaterialStateChange: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, state: unknown) => {
+      if (!isDesktopWindowMaterialState(state)) return;
+      listener(state);
+    };
+
+    ipcRenderer.on(IpcChannels.WINDOW_MATERIAL_STATE_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.WINDOW_MATERIAL_STATE_CHANNEL, wrappedListener);
+    };
+  },
   receiveProviderAuthCallback: (url: string) =>
     ipcRenderer.invoke(IpcChannels.RECEIVE_PROVIDER_AUTH_CALLBACK_CHANNEL, url),
   cancelProviderAuthCallback: (url: string) =>

@@ -73,6 +73,23 @@ export const DesktopUpdateStatusSchema = Schema.Literals([
 ]);
 export const DesktopRuntimeArchSchema = Schema.Literals(["arm64", "x64", "other"]);
 export const DesktopThemeSchema = Schema.Literals(["light", "dark", "system"]);
+export const DesktopWindowMaterialSchema = Schema.Literals([
+  "auto",
+  "none",
+  "mica",
+  "tabbed",
+  "acrylic",
+  "vibrancy",
+  "liquid-glass",
+]);
+export type DesktopWindowMaterial = typeof DesktopWindowMaterialSchema.Type;
+
+export const DesktopWindowMaterialStateSchema = Schema.Struct({
+  preference: DesktopWindowMaterialSchema,
+  active: DesktopWindowMaterialSchema,
+  supported: Schema.Array(DesktopWindowMaterialSchema),
+});
+export type DesktopWindowMaterialState = typeof DesktopWindowMaterialStateSchema.Type;
 export const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
 export const DesktopAppStageLabelSchema = Schema.Literals(["Alpha", "Beta", "Dev", "Nightly"]);
 
@@ -1262,6 +1279,11 @@ export interface DesktopBridge {
   pickProjectFavicon: (initialPath?: string) => Promise<string | null>;
   pickThemeFiles: () => Promise<readonly PickedThemeFile[] | null>;
   setTheme: (theme: DesktopTheme) => Promise<void>;
+  getWindowMaterialState?: () => DesktopWindowMaterialState | null;
+  setWindowMaterial?: (material: DesktopWindowMaterial) => Promise<DesktopWindowMaterialState>;
+  onWindowMaterialStateChange?: (
+    listener: (state: DesktopWindowMaterialState) => void,
+  ) => () => void;
   receiveProviderAuthCallback: (authorizationUrl: string) => Promise<string>;
   cancelProviderAuthCallback: (authorizationUrl: string) => Promise<void>;
   startFileDrag: (input: { environmentId: EnvironmentId; path: string }) => Promise<boolean>;

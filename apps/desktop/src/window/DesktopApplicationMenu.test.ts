@@ -120,6 +120,17 @@ const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>
       Deferred.succeed(selectedAction, `zoom-${direction}`).pipe(Effect.asVoid),
     runMainContentsCommand: (command) =>
       Deferred.succeed(selectedAction, `main-${command}`).pipe(Effect.asVoid),
+    getWindowMaterialState: Effect.succeed({
+      preference: "auto",
+      active: "none",
+      supported: ["none"],
+    }),
+    setWindowMaterial: (material) =>
+      Effect.succeed({
+        preference: material,
+        active: "none",
+        supported: ["none"],
+      }),
     syncAppearance: Effect.void,
   } satisfies DesktopWindow.DesktopWindow["Service"]);
 

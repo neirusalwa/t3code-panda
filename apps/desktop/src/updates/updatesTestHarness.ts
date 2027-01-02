@@ -261,6 +261,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
                   ),
                 ),
           setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
+          setWindowMaterial: () => Effect.die("unexpected window material change"),
           setWslDistro: () => Effect.die("unexpected WSL distro change"),
           setCustomFrontend: () => Effect.die("unexpected custom frontend change"),
           setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),

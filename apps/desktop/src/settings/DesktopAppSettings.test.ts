@@ -31,6 +31,9 @@ const DesktopSettingsPatch = Schema.Struct({
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   updateChannel: Schema.optionalKey(Schema.Literals(["latest", "nightly"])),
   updateChannelConfiguredByUser: Schema.optionalKey(Schema.Boolean),
+  windowMaterial: Schema.optionalKey(
+    Schema.Literals(["auto", "none", "mica", "tabbed", "acrylic", "vibrancy", "liquid-glass"]),
+  ),
   wslBackendEnabled: Schema.optionalKey(Schema.Boolean),
   wslMode: Schema.optionalKey(Schema.Literals(["local", "wsl"])),
   wslDistro: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -260,6 +263,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "nightly",
           updateChannelConfiguredByUser: false,
+          windowMaterial: "auto",
           wslBackendEnabled: false,
           wslOnly: false,
           wslDistro: null,
@@ -290,6 +294,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: true,
+          windowMaterial: "auto",
           wslBackendEnabled: false,
           wslOnly: false,
           wslDistro: null,
@@ -391,5 +396,40 @@ describe("DesktopSettings", () => {
         assert.equal(loaded.wslDistro, "Ubuntu-22.04");
       }),
     ),
+  );
+
+  it.effect(
+    "defaults windowMaterial to auto, persists round-trips, and falls back on corrupt values",
+    () =>
+      withSettings(
+        Effect.gen(function* () {
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+
+          assert.equal((yield* settings.load).windowMaterial, "auto");
+
+          const updated = yield* settings.setWindowMaterial("acrylic");
+          assert.isTrue(updated.changed);
+          assert.equal(updated.settings.windowMaterial, "acrylic");
+          assert.equal((yield* settings.load).windowMaterial, "acrylic");
+
+          const noop = yield* settings.setWindowMaterial("acrylic");
+          assert.isFalse(noop.changed);
+
+          const reset = yield* settings.setWindowMaterial("auto");
+          assert.isTrue(reset.changed);
+          assert.equal((yield* settings.load).windowMaterial, "auto");
+
+          yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
+          yield* fileSystem.writeFileString(
+            environment.desktopSettingsPath,
+            `{ "windowMaterial": "not-a-material", "localEnvironmentEnabled": false }\n`,
+          );
+          const recovered = yield* settings.load;
+          assert.equal(recovered.windowMaterial, "auto");
+          assert.isFalse(recovered.localEnvironmentEnabled);
+        }),
+      ),
   );
 });

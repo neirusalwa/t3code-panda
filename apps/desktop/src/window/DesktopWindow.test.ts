@@ -52,7 +52,11 @@ import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { QUIT_SHORTCUT_CHANNEL, SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
+import {
+  QUIT_SHORTCUT_CHANNEL,
+  SNAP_SHOT_EVENT_CHANNEL,
+  WINDOW_MATERIAL_STATE_CHANNEL,
+} from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import { QUIT_HOLD_DURATION_MS } from "./QuitHold.ts";
@@ -143,12 +147,14 @@ function makeFakeBrowserWindow() {
     }),
     restore: vi.fn(),
     setBackgroundColor: vi.fn(),
+    setBackgroundMaterial: vi.fn(),
     setAutoHideCursor: vi.fn(),
     setBounds: vi.fn(),
     setFullScreen: vi.fn(),
     setOpacity: vi.fn(),
     setTitle: vi.fn(),
     setTitleBarOverlay: vi.fn(),
+    setVibrancy: vi.fn(),
     setWindowButtonPosition: vi.fn(),
     show: vi.fn(),
     unmaximize: vi.fn(),
@@ -174,8 +180,13 @@ function makeFakeBrowserWindow() {
     reloadIgnoringCache: webContents.reloadIgnoringCache,
     toggleDevTools: webContents.toggleDevTools,
     setIgnoreMenuShortcuts: webContents.setIgnoreMenuShortcuts,
+    setWindowOpenHandler: webContents.setWindowOpenHandler,
     send: webContents.send,
     setZoomLevel: webContents.setZoomLevel,
+    setBackgroundColor: window.setBackgroundColor,
+    setBackgroundMaterial: window.setBackgroundMaterial,
+    setTitleBarOverlay: window.setTitleBarOverlay,
+    setVibrancy: window.setVibrancy,
     setWindowButtonPosition: window.setWindowButtonPosition,
     setBackgroundThrottling: webContents.setBackgroundThrottling,
     setAutoHideCursor: window.setAutoHideCursor,
@@ -223,6 +234,8 @@ const layerDesktopServerExposure = Layer.succeed(DesktopServerExposure.DesktopSe
 
 const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
   shouldUseDarkColors: Effect.succeed(false),
+  prefersReducedTransparency: Effect.succeed(false),
+  shouldUseHighContrastColors: Effect.succeed(false),
   setSource: () => Effect.void,
   onUpdated: () => Effect.void,
 } satisfies ElectronTheme.ElectronTheme["Service"]);
@@ -274,6 +287,11 @@ function layerTest(input: {
   }>;
   readonly primaryPasteEnabled?: boolean;
   readonly previewPasskeyBridgeEnabled?: boolean;
+  readonly theme?: {
+    readonly shouldUseDarkColors?: () => boolean;
+    readonly prefersReducedTransparency?: () => boolean;
+    readonly shouldUseHighContrastColors?: () => boolean;
+  };
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -303,6 +321,14 @@ function layerTest(input: {
     setServerExposureMode: () => Effect.die("unexpected server exposure update"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
     setUpdateChannel: () => Effect.die("unexpected update channel change"),
+    setWindowMaterial: (material) =>
+      Effect.sync(() => {
+        const changed = desktopSettings.windowMaterial !== material;
+        if (changed) {
+          desktopSettings = { ...desktopSettings, windowMaterial: material };
+        }
+        return { settings: desktopSettings, changed };
+      }),
     setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
     setWslDistro: () => Effect.die("unexpected WSL distro change"),
     setWslOnly: () => Effect.die("unexpected WSL-only toggle"),
@@ -380,7 +406,19 @@ function layerTest(input: {
           copyText: input.onCopyText ?? (() => Effect.void),
           showItemInFolder: () => Effect.void,
         } satisfies ElectronShell.ElectronShell["Service"]),
-        layerElectronTheme,
+        input.theme === undefined
+          ? layerElectronTheme
+          : Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.sync(() => input.theme?.shouldUseDarkColors?.() ?? false),
+              prefersReducedTransparency: Effect.sync(
+                () => input.theme?.prefersReducedTransparency?.() ?? false,
+              ),
+              shouldUseHighContrastColors: Effect.sync(
+                () => input.theme?.shouldUseHighContrastColors?.() ?? false,
+              ),
+              setSource: () => Effect.void,
+              onUpdated: () => Effect.void,
+            } satisfies ElectronTheme.ElectronTheme["Service"]),
         layerElectronWindow,
         Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, {
           enabled: input.primaryPasteEnabled ?? true,
@@ -1521,6 +1559,94 @@ describe("DesktopWindow", () => {
           Effect.provide(layer),
           Effect.ensuring(Effect.sync(() => getAllDisplays.mockReset())),
         );
+      }),
+  );
+
+  it.effect(
+    "configures native material constructor options, applies live updates, and pushes state changes on syncAppearance",
+    () =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createdWindowOptions: Array<Electron.BrowserWindowConstructorOptions> = [];
+        let reducedTransparency = false;
+        let darkColors = false;
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform: "darwin",
+          desktopSettings: {
+            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+            windowMaterial: "vibrancy",
+          },
+          createdWindowOptions,
+          theme: {
+            shouldUseDarkColors: () => darkColors,
+            prefersReducedTransparency: () => reducedTransparency,
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.createMain;
+
+          const options = createdWindowOptions[0];
+          assert.isDefined(options);
+          assert.isUndefined(options.transparent);
+          assert.equal(options.backgroundColor, "#00000000");
+          assert.equal(options.vibrancy, "under-window");
+          assert.equal(options.visualEffectState, "followWindow");
+
+          const initial = yield* desktopWindow.getWindowMaterialState;
+          assert.equal(initial.preference, "vibrancy");
+          assert.equal(initial.active, "vibrancy");
+
+          yield* desktopWindow.allowThreadPopout("t3-thread-popout:material");
+          const openHandler = fakeWindow.setWindowOpenHandler.mock.calls[0]?.[0];
+          assert.isFunction(openHandler);
+          const popoutResult = openHandler({
+            url: "about:blank",
+            frameName: "t3-thread-popout:material",
+          });
+          assert.equal(popoutResult.action, "allow");
+          if (popoutResult.action === "allow") {
+            assert.equal(popoutResult.overrideBrowserWindowOptions?.backgroundColor, "#00000000");
+            assert.equal(popoutResult.overrideBrowserWindowOptions?.vibrancy, "under-window");
+            assert.isUndefined(popoutResult.overrideBrowserWindowOptions?.transparent);
+          }
+
+          reducedTransparency = true;
+          darkColors = true;
+          yield* desktopWindow.syncAppearance;
+
+          const reducedState = yield* desktopWindow.getWindowMaterialState;
+          assert.equal(reducedState.active, "none");
+          assert.equal(fakeWindow.setVibrancy.mock.calls.at(-1)?.[0], null);
+          assert.equal(fakeWindow.setBackgroundColor.mock.calls.at(-1)?.[0], "#000000");
+          const pushedEvents = fakeWindow.send.mock.calls.filter(
+            (call) => call[0] === WINDOW_MATERIAL_STATE_CHANNEL,
+          );
+          assert.equal(pushedEvents.length, 1);
+          assert.deepEqual(pushedEvents[0]?.[1], reducedState);
+
+          // Unchanged syncAppearance does not broadcast duplicate material events.
+          yield* desktopWindow.syncAppearance;
+          assert.equal(
+            fakeWindow.send.mock.calls.filter((call) => call[0] === WINDOW_MATERIAL_STATE_CHANNEL)
+              .length,
+            1,
+          );
+
+          reducedTransparency = false;
+          const updated = yield* desktopWindow.setWindowMaterial("none");
+          assert.equal(updated.preference, "none");
+          assert.equal(updated.active, "none");
+
+          const restored = yield* desktopWindow.setWindowMaterial("vibrancy");
+          assert.equal(restored.preference, "vibrancy");
+          assert.equal(restored.active, "vibrancy");
+          assert.equal(fakeWindow.setVibrancy.mock.calls.at(-1)?.[0], "under-window");
+        }).pipe(Effect.provide(layer));
       }),
   );
 });

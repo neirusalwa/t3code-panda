@@ -4,6 +4,8 @@ import {
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
   DesktopThemeSchema,
+  DesktopWindowMaterialSchema,
+  DesktopWindowMaterialStateSchema,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
@@ -184,6 +186,23 @@ export const getWindowFullscreenState = DesktopIpc.makeSyncIpcMethod({
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const window = yield* electronWindow.currentMainOrFirst;
     return Option.isSome(window) && window.value.isFullScreen();
+  }),
+});
+
+export const getWindowMaterialState = DesktopIpc.makeSyncIpcMethod({
+  channel: IpcChannels.GET_WINDOW_MATERIAL_STATE_CHANNEL,
+  result: DesktopWindowMaterialStateSchema,
+  handler: Effect.fn("desktop.ipc.window.getWindowMaterialState")(function* () {
+    return yield* (yield* DesktopWindow.DesktopWindow).getWindowMaterialState;
+  }),
+});
+
+export const setWindowMaterial = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_WINDOW_MATERIAL_CHANNEL,
+  payload: DesktopWindowMaterialSchema,
+  result: DesktopWindowMaterialStateSchema,
+  handler: Effect.fn("desktop.ipc.window.setWindowMaterial")(function* (material) {
+    return yield* (yield* DesktopWindow.DesktopWindow).setWindowMaterial(material);
   }),
 });
 
